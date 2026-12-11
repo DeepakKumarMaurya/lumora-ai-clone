@@ -1,0 +1,9 @@
+feedparser
+requests
+edge-tts
+playwright
+cloudinary
+tweepy
+google-api-python-client
+google-auth
+google-auth-oauthlib
