@@ -24,7 +24,7 @@ from googleapiclient.http import MediaFileUpload
 # ==========================================
 HISTORY_FILE = "posted_history.json"
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
 
 # Har level ke alag news sources (Google News + Google Trends India)
 FEED_POOLS = {
