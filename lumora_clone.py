@@ -23,6 +23,9 @@ from googleapiclient.http import MediaFileUpload
 # ==========================================
 # 1. CONFIGURATION, FEEDS & QUOTA GUARD
 # ==========================================
+# Split rakha hai taaki copy-paste mein URL Markdown link na bane
+HTTPS = "https" + "://"
+
 HISTORY_FILE = "posted_history.json"
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = "gemini-3.1-flash-lite"
@@ -36,22 +39,22 @@ CATEGORY_ROTATION = ["gaon", "shahar", "trending", "international"]
 # Har level ke alag news sources (Google News + Google Trends India)
 FEED_POOLS = {
     "gaon": [
-        "https://news.google.com/rss/search?q=Gram+Panchayat+OR+Kisan+OR+Gaon+OR+Tehsil+news+India&hl=hi&gl=IN&ceid=IN:hi",
-        "https://news.google.com/rss/search?q=Mirzapur+OR+Sonbhadra+OR+Varanasi+OR+Bhilwara+news&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=Gram+Panchayat+OR+Kisan+OR+Gaon+OR+Tehsil+news+India&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=Mirzapur+OR+Sonbhadra+OR+Varanasi+OR+Bhilwara+news&hl=hi&gl=IN&ceid=IN:hi",
     ],
     "shahar": [
-        "https://news.google.com/rss/search?q=Uttar+Pradesh+OR+Rajasthan+OR+Delhi+OR+Mumbai+city+news&hl=hi&gl=IN&ceid=IN:hi",
-        "https://news.google.com/rss/headlines/section/topic/NATION?hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=Uttar+Pradesh+OR+Rajasthan+OR+Delhi+OR+Mumbai+city+news&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/headlines/section/topic/NATION?hl=hi&gl=IN&ceid=IN:hi",
     ],
     "trending": [
-        "https://trends.google.com/trending/rss?geo=IN",
-        "https://news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi",
-        "https://news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=hi&gl=IN&ceid=IN:hi",
-        "https://news.google.com/rss/headlines/section/topic/SPORTS?hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}trends.google.com/trending/rss?geo=IN",
+        f"{HTTPS}news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/headlines/section/topic/SPORTS?hl=hi&gl=IN&ceid=IN:hi",
     ],
     "international": [
-        "https://news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en",
-        "https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
+        f"{HTTPS}news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en",
+        f"{HTTPS}news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
     ],
 }
 
@@ -108,18 +111,19 @@ def strip_html(text):
 def call_gemini_json(prompt, timeout=40):
     if not GEMINI_API_KEY:
         raise ValueError("GEMINI_API_KEY missing")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    url = f"{HTTPS}generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
+    fence = "`" * 3
     last_err = None
     for attempt in range(2):
         try:
             res = requests.post(url, json=payload, timeout=timeout)
             res.raise_for_status()
             raw = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-            if raw.startswith("```"):
+            if raw.startswith(fence):
                 raw = raw.strip("`")
                 if raw.startswith("json"):
                     raw = raw[4:].strip()
@@ -215,7 +219,7 @@ def fetch_background_photo(keyword, orientation="portrait"):
         return None
     try:
         res = requests.get(
-            "[https://api.pexels.com/v1/search](https://api.pexels.com/v1/search)",
+            f"{HTTPS}api.pexels.com/v1/search",
             headers={"Authorization": api_key},
             params={"query": keyword, "orientation": orientation, "per_page": 3},
             timeout=15,
@@ -350,7 +354,7 @@ async def render_graphic(badge, headline, subtext, lang, output_path, vertical_v
     <head>
       <meta charset="utf-8" />
       <style>
-        * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+        html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
         body {{
           position: relative;
           width: {width}px; height: {height}px;
@@ -431,7 +435,7 @@ async def render_ticker_strip(ticker_text, lang, output_path):
     <head>
       <meta charset="utf-8" />
       <style>
-        * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+        html, body, div {{ margin: 0; padding: 0; box-sizing: border-box; }}
         body {{
           background: transparent; height: 100px;
           display: flex; align-items: center; font-family: {font_family};
@@ -571,7 +575,7 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
     # 1. Video attempt
     if is_video and media_path and os.path.exists(media_path):
         try:
-            url = f"[https://graph-video.facebook.com/v20.0/](https://graph-video.facebook.com/v20.0/){page_id}/videos"
+            url = f"{HTTPS}graph-video.facebook.com/v20.0/{page_id}/videos"
             with open(media_path, "rb") as f:
                 res = requests.post(
                     url,
@@ -589,7 +593,7 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
     photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
     if photo_path and os.path.exists(photo_path):
         try:
-            url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){page_id}/photos"
+            url = f"{HTTPS}graph.facebook.com/v20.0/{page_id}/photos"
             with open(photo_path, "rb") as f:
                 res = requests.post(
                     url,
@@ -605,7 +609,7 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
 
     # 3. Text-only fallback
     try:
-        url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){page_id}/feed"
+        url = f"{HTTPS}graph.facebook.com/v20.0/{page_id}/feed"
         res = requests.post(
             url,
             data={"message": caption, "access_token": token},
@@ -630,7 +634,7 @@ def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
         return False
 
     try:
-        create_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){ig_id}/media"
+        create_url = f"{HTTPS}graph.facebook.com/v20.0/{ig_id}/media"
         payload = {"caption": caption, "access_token": token}
         if as_video:
             payload["media_type"] = "REELS"
@@ -645,7 +649,7 @@ def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
             return False
 
         # Processing status polling (video: max 80s, image: max 40s)
-        status_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){creation_id}"
+        status_url = f"{HTTPS}graph.facebook.com/v20.0/{creation_id}"
         max_polls = 16 if as_video else 10
         wait_sec = 5 if as_video else 4
         code = None
@@ -667,7 +671,7 @@ def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
             print(f"Instagram processing timeout ({resource_type}): last status={code}")
             return False
 
-        pub_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){ig_id}/media_publish"
+        pub_url = f"{HTTPS}graph.facebook.com/v20.0/{ig_id}/media_publish"
         pub_res = requests.post(pub_url, data={"creation_id": creation_id, "access_token": token}, timeout=60)
         pub_res.raise_for_status()
         print(f"Instagram published ({'REEL' if as_video else 'IMAGE'}).")
@@ -711,10 +715,10 @@ def publish_youtube_short(video_path, title, description, tags=None):
         creds = Credentials(
             token=None,
             refresh_token=refresh_token,
-            token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+            token_uri=f"{HTTPS}oauth2.googleapis.com/token",
             client_id=client_id,
             client_secret=client_secret,
-            scopes=["[https://www.googleapis.com/auth/youtube.upload](https://www.googleapis.com/auth/youtube.upload)"],
+            scopes=[f"{HTTPS}www.googleapis.com/auth/youtube.upload"],
         )
         youtube = build("youtube", "v3", credentials=creds)
         clean_tags = list(dict.fromkeys(["LumoraNews", "News", "Shorts"] + (tags or [])))[:12]
@@ -742,7 +746,7 @@ def publish_linkedin(text):
     if not (token and urn):
         return False
     try:
-        url = "[https://api.linkedin.com/v2/ugcPosts](https://api.linkedin.com/v2/ugcPosts)"
+        url = f"{HTTPS}api.linkedin.com/v2/ugcPosts"
         headers = {
             "Authorization": f"Bearer {token}",
             "X-Restli-Protocol-Version": "2.0.0",
