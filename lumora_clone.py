@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import base64
@@ -23,8 +24,14 @@ from googleapiclient.http import MediaFileUpload
 # 1. CONFIGURATION, FEEDS & QUOTA GUARD
 # ==========================================
 HISTORY_FILE = "posted_history.json"
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = "gemini-3.1-flash-lite"
+
+# Har 30 min par international slot mein alternating 'en' / 'hi' (~48 posts/day total).
+# Dono ek saath post karni hon (~60 posts/day) toh ise True kar dein.
+BILINGUAL_INTERNATIONAL = False
+
+CATEGORY_ROTATION = ["gaon", "shahar", "trending", "international"]
 
 # Har level ke alag news sources (Google News + Google Trends India)
 FEED_POOLS = {
@@ -48,27 +55,28 @@ FEED_POOLS = {
     ],
 }
 
-# Free API Quota Guard (IST ghante jab YouTube aur X par post jayega)
-# YouTube free tier: ~5-6 video uploads/day (10,000 units/day limit)
+# Free API Quota Guard (IST ghante jab YouTube aur X par post jayega — per hour max 1 baar)
 YOUTUBE_PRIME_HOURS_IST = {7, 10, 13, 18, 21}
-
-# X (Twitter) free tier monthly limit bachane ke liye prime 12 ghante
 X_PRIME_HOURS_IST = {7, 8, 9, 10, 12, 13, 15, 17, 18, 19, 20, 21}
 
 
 # ==========================================
 # 2. HELPERS & MEMORY (DUPLICATE PREVENTION)
 # ==========================================
-def get_ist_hour():
+def get_ist_now():
     ist = timezone(timedelta(hours=5, minutes=30))
-    return datetime.now(ist).hour
+    return datetime.now(ist)
 
 
-def resolve_category(requested_category, ist_hour):
+def get_slot_index(ist_hour, ist_minute):
+    # Har 30 minute ka alag slot (0 se 47)
+    return ist_hour * 2 + (1 if ist_minute >= 30 else 0)
+
+
+def resolve_category(requested_category, slot_index):
     if requested_category and requested_category != "auto":
         return requested_category.strip().lower()
-    rotation = ["gaon", "shahar", "trending", "international"]
-    return rotation[ist_hour % 4]
+    return CATEGORY_ROTATION[slot_index % len(CATEGORY_ROTATION)]
 
 
 def load_history():
@@ -83,40 +91,58 @@ def load_history():
 
 def save_history(history):
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        json.dump(history[-400:], f, ensure_ascii=False, indent=2)
+        json.dump(history[-500:], f, ensure_ascii=False, indent=2)
 
 
 def news_id(text):
     return hashlib.md5(text.strip().lower().encode("utf-8")).hexdigest()
 
 
+def strip_html(text):
+    clean = html_lib.unescape(text or "")
+    clean = re.sub(r"<[^>]+>", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return clean
+
+
 def call_gemini_json(prompt, timeout=40):
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY missing")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseMimeType": "application/json"},
     }
-    res = requests.post(url, json=payload, timeout=timeout)
-    res.raise_for_status()
-    raw = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-    if raw.startswith("```"):
-        raw = raw.strip("`")
-        if raw.startswith("json"):
-            raw = raw[4:].strip()
-    return json.loads(raw)
+    last_err = None
+    for attempt in range(2):
+        try:
+            res = requests.post(url, json=payload, timeout=timeout)
+            res.raise_for_status()
+            raw = res.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+            if raw.startswith("```"):
+                raw = raw.strip("`")
+                if raw.startswith("json"):
+                    raw = raw[4:].strip()
+            return json.loads(raw)
+        except Exception as e:
+            last_err = e
+            print(f"Gemini attempt {attempt + 1} failed: {e}")
+            if attempt == 0:
+                time.sleep(2)
+    raise last_err
 
 
 # ==========================================
 # 3. PUBLIC ATTENTION RESEARCH ENGINE
 # ==========================================
-def fetch_high_attention_news(category, history):
+def _collect_candidates(category, history):
     candidates = []
     seen_batch = set()
 
     for url in FEED_POOLS.get(category, FEED_POOLS["trending"]):
         try:
             parsed = feedparser.parse(url)
-            for entry in parsed.entries[:8]:
+            for entry in parsed.entries[:10]:
                 title = (entry.get("title") or "").strip()
                 if not title:
                     continue
@@ -128,7 +154,7 @@ def fetch_high_attention_news(category, history):
                     "id": nid,
                     "category": category,
                     "title": title,
-                    "summary": entry.get("summary", title),
+                    "summary": strip_html(entry.get("summary", title)) or title,
                     "link": entry.get("link", ""),
                 })
                 if len(candidates) == 12:
@@ -138,6 +164,24 @@ def fetch_high_attention_news(category, history):
         if len(candidates) == 12:
             break
 
+    return candidates
+
+
+def fetch_high_attention_news(category, history):
+    # Agar primary category mein fresh news na mile toh baki categories try karein
+    categories_to_try = [category] + [c for c in CATEGORY_ROTATION if c != category]
+    candidates = []
+    chosen_category = category
+
+    for cat in categories_to_try:
+        found = _collect_candidates(cat, history)
+        if found:
+            candidates = found
+            chosen_category = cat
+            if cat != category:
+                print(f"Category fallback used: {category} -> {cat}")
+            break
+
     if not candidates:
         return None
     if len(candidates) == 1:
@@ -145,7 +189,7 @@ def fetch_high_attention_news(category, history):
 
     numbered_list = "\n".join(f"{i}. {c['title']}" for i, c in enumerate(candidates))
     prompt = f"""
-    You are the chief news editor of Lumora News. Current slot category: {category}.
+    You are the chief news editor of Lumora News. Current slot category: {chosen_category}.
     From the list below, select the SINGLE news headline that currently has the highest public attention, mass impact, curiosity, or viral potential for Indian audiences.
     Avoid duplicates, clickbait ads, or low-impact stories.
 
@@ -171,7 +215,7 @@ def fetch_background_photo(keyword, orientation="portrait"):
         return None
     try:
         res = requests.get(
-            "https://api.pexels.com/v1/search",
+            "[https://api.pexels.com/v1/search](https://api.pexels.com/v1/search)",
             headers={"Authorization": api_key},
             params={"query": keyword, "orientation": orientation, "per_page": 3},
             timeout=15,
@@ -191,8 +235,48 @@ def fetch_background_photo(keyword, orientation="portrait"):
 
 
 # ==========================================
-# 4. AI EDITOR & LANGUAGE POLICY BRAIN
+# 4. AI EDITOR & FALLBACK PLAN
 # ==========================================
+def build_fallback_plan(news):
+    title = strip_html(news.get("title", "ताज़ा अपडेट"))[:120]
+    summary = strip_html(news.get("summary", title))[:180]
+    if not summary:
+        summary = title
+
+    badge_hi = "अंतरराष्ट्रीय" if news["category"] == "international" else "बड़ी खबर"
+    caption_hi = f"{title}\n\n{summary}\n\n#LumoraNews #HindiNews #BreakingNews #IndiaNews"
+    caption_en = f"{title}\n\n{summary}\n\n#LumoraNews #WorldNews #BreakingNews #GlobalUpdates"
+
+    return {
+        "recommended_format": "IMAGE",
+        "photo_keyword": "breaking news india",
+        "hi": {
+            "badge": badge_hi,
+            "card_headline": title,
+            "card_subtext": summary,
+            "ticker_text": title,
+            "social_caption": caption_hi,
+            "linkedin_post": f"{title}\n\n{summary}\n#LumoraNews #India",
+            "x_post": f"{title[:200]} #LumoraNews #News",
+            "yt_title": f"{title[:60]} #shorts",
+            "yt_tags": ["LumoraNews", "HindiNews", "Shorts"],
+            "voice_script": f"नमस्कार, आप देख रहे हैं ल्युमोरा न्यूज़। बड़ी खबर: {title}",
+        },
+        "en": {
+            "badge": "WORLD NEWS",
+            "card_headline": title,
+            "card_subtext": summary,
+            "ticker_text": title,
+            "social_caption": caption_en,
+            "linkedin_post": f"{title}\n\n{summary}\n#LumoraNews #WorldNews",
+            "x_post": f"{title[:200]} #LumoraNews #WorldNews",
+            "yt_title": f"{title[:60]} #shorts",
+            "yt_tags": ["LumoraNews", "WorldNews", "Shorts"],
+            "voice_script": f"Hello, this is Lumora News. Top update: {title}",
+        },
+    }
+
+
 def ai_editor_plan(news):
     if news["category"] == "international":
         lang_rule = (
@@ -245,9 +329,9 @@ async def render_graphic(badge, headline, subtext, lang, output_path, vertical_v
     footer_text = "ल्युमोरा न्यूज़  •  तेज़ और सटीक खबरें" if lang == "hi" else "LUMORA NEWS  •  VERIFIED GLOBAL UPDATES"
     font_family = "'Noto Sans Devanagari', sans-serif" if lang == "hi" else "'DejaVu Sans', sans-serif"
 
-    safe_badge = html_lib.escape(badge)
-    safe_headline = html_lib.escape(headline)
-    safe_subtext = html_lib.escape(subtext)
+    safe_badge = html_lib.escape(str(badge or ""))
+    safe_headline = html_lib.escape(str(headline or ""))
+    safe_subtext = html_lib.escape(str(subtext or ""))
 
     if bg_data_uri:
         bg_css = (
@@ -340,7 +424,7 @@ async def render_graphic(badge, headline, subtext, lang, output_path, vertical_v
 async def render_ticker_strip(ticker_text, lang, output_path):
     font_family = "'Noto Sans Devanagari', sans-serif" if lang == "hi" else "'DejaVu Sans', sans-serif"
     prefix = "ब्रेकिंग न्यूज़  •  " if lang == "hi" else "BREAKING NEWS  •  "
-    safe_line = html_lib.escape(f"{prefix}{ticker_text}   •   LUMORA NEWS")
+    safe_line = html_lib.escape(f"{prefix}{ticker_text or ''}   •   LUMORA NEWS")
 
     html_content = f"""
     <html>
@@ -374,37 +458,79 @@ async def render_ticker_strip(ticker_text, lang, output_path):
         await browser.close()
 
 
+async def generate_voice_safe(script, audio_path, lang="hi"):
+    clean_script = (script or "").strip()
+    if not clean_script:
+        return False
+
+    voices = (
+        [("hi-IN-MadhurNeural", 2), ("hi-IN-SwaraNeural", 1)]
+        if lang == "hi"
+        else [("en-IN-PrabhatNeural", 2), ("en-IN-NeerjaNeural", 1)]
+    )
+
+    for voice_name, attempts in voices:
+        for attempt in range(1, attempts + 1):
+            try:
+                communicate = edge_tts.Communicate(clean_script, voice=voice_name, rate="+5%")
+                await communicate.save(audio_path)
+                if os.path.exists(audio_path) and os.path.getsize(audio_path) > 500:
+                    return True
+            except Exception as e:
+                print(f"edge_tts failed ({voice_name}, try {attempt}): {e}")
+                await asyncio.sleep(3)
+
+    # Backup voiceover via free gTTS (agar requirements.txt mein gTTS added ho)
+    try:
+        from gtts import gTTS
+        gTTS(text=clean_script, lang=lang).save(audio_path)
+        if os.path.exists(audio_path) and os.path.getsize(audio_path) > 500:
+            print("Voice generated via gTTS fallback.")
+            return True
+    except Exception as e:
+        print(f"gTTS fallback failed: {e}")
+
+    return False
+
+
 async def create_short_video(badge, headline, subtext, ticker_text, script, lang, prefix, bg_data_uri=None):
     frame_path = f"{prefix}_frame.png"
     ticker_path = f"{prefix}_ticker.png"
     audio_path = f"{prefix}_voice.mp3"
     video_path = f"{prefix}_short.mp4"
 
-    await render_graphic(
-        badge, headline, subtext, lang, frame_path,
-        vertical_video=True, bg_data_uri=bg_data_uri
-    )
-    await render_ticker_strip(ticker_text or headline, lang, ticker_path)
+    try:
+        await render_graphic(
+            badge, headline, subtext, lang, frame_path,
+            vertical_video=True, bg_data_uri=bg_data_uri
+        )
+        await render_ticker_strip(ticker_text or headline, lang, ticker_path)
 
-    voice = "hi-IN-MadhurNeural" if lang == "hi" else "en-IN-PrabhatNeural"
-    communicate = edge_tts.Communicate(script, voice=voice, rate="+5%")
-    await communicate.save(audio_path)
+        voice_ok = await generate_voice_safe(script, audio_path, lang=lang)
+        if not voice_ok:
+            print("Video skipped: voiceover could not be generated (falling back to Image/Text).")
+            return None
 
-    # 30 FPS smooth scrolling breaking news ticker overlay
-    cmd = [
-        "ffmpeg", "-y",
-        "-framerate", "30", "-loop", "1", "-i", frame_path,
-        "-framerate", "30", "-loop", "1", "-i", ticker_path,
-        "-i", audio_path,
-        "-filter_complex", "[0:v][1:v]overlay=x='W-mod(t*220,W+w)':y=1710[v]",
-        "-map", "[v]", "-map", "2:a",
-        "-c:v", "libx264", "-preset", "veryfast",
-        "-c:a", "aac", "-b:a", "192k",
-        "-pix_fmt", "yuv420p", "-shortest",
-        video_path
-    ]
-    subprocess.run(cmd, check=True)
-    return video_path
+        # 30 FPS smooth scrolling breaking news ticker overlay
+        cmd = [
+            "ffmpeg", "-y",
+            "-framerate", "30", "-loop", "1", "-i", frame_path,
+            "-framerate", "30", "-loop", "1", "-i", ticker_path,
+            "-i", audio_path,
+            "-filter_complex", "[0:v][1:v]overlay=x='W-mod(t*220,W+w)':y=1710[v]",
+            "-map", "[v]", "-map", "2:a",
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-c:a", "aac", "-b:a", "192k",
+            "-pix_fmt", "yuv420p", "-shortest",
+            video_path
+        ]
+        subprocess.run(cmd, check=True)
+        if os.path.exists(video_path) and os.path.getsize(video_path) > 1000:
+            return video_path
+        return None
+    except Exception as e:
+        print(f"Video creation failed (falling back to Image/Text): {e}")
+        return None
 
 
 # ==========================================
@@ -413,9 +539,13 @@ async def create_short_video(badge, headline, subtext, ticker_text, script, lang
 def upload_to_cloudinary(file_path, resource_type="image"):
     if not os.environ.get("CLOUDINARY_URL"):
         return None, None
-    cloudinary.config(secure=True)
-    result = cloudinary.uploader.upload(file_path, resource_type=resource_type)
-    return result.get("secure_url"), result.get("public_id")
+    try:
+        cloudinary.config(secure=True)
+        result = cloudinary.uploader.upload(file_path, resource_type=resource_type)
+        return result.get("secure_url"), result.get("public_id")
+    except Exception as e:
+        print(f"Cloudinary upload error ({resource_type}): {e}")
+        return None, None
 
 
 def delete_from_cloudinary(public_id, resource_type="image"):
@@ -430,44 +560,79 @@ def delete_from_cloudinary(public_id, resource_type="image"):
 
 
 # ==========================================
-# 7. MULTI-PLATFORM PUBLISHERS
+# 7. MULTI-PLATFORM PUBLISHERS (WITH FALLBACKS)
 # ==========================================
-def publish_facebook(caption, media_path, is_video=False):
+def publish_facebook(caption, media_path=None, is_video=False, fallback_image_path=None):
     page_id = os.environ.get("FB_PAGE_ID")
     token = os.environ.get("FB_ACCESS_TOKEN")
     if not (page_id and token):
-        return
+        return False
+
+    # 1. Video attempt
+    if is_video and media_path and os.path.exists(media_path):
+        try:
+            url = f"[https://graph-video.facebook.com/v20.0/](https://graph-video.facebook.com/v20.0/){page_id}/videos"
+            with open(media_path, "rb") as f:
+                res = requests.post(
+                    url,
+                    data={"description": caption, "access_token": token},
+                    files={"source": f},
+                    timeout=120,
+                )
+            res.raise_for_status()
+            print("Facebook published (VIDEO).")
+            return True
+        except Exception as e:
+            print(f"Facebook video error (falling back to IMAGE): {e}")
+
+    # 2. Image attempt
+    photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
+    if photo_path and os.path.exists(photo_path):
+        try:
+            url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){page_id}/photos"
+            with open(photo_path, "rb") as f:
+                res = requests.post(
+                    url,
+                    data={"caption": caption, "access_token": token},
+                    files={"source": f},
+                    timeout=60,
+                )
+            res.raise_for_status()
+            print("Facebook published (IMAGE).")
+            return True
+        except Exception as e:
+            print(f"Facebook photo error (falling back to TEXT): {e}")
+
+    # 3. Text-only fallback
     try:
-        if is_video:
-            url = f"https://graph-video.facebook.com/v20.0/{page_id}/videos"
-            with open(media_path, "rb") as f:
-                res = requests.post(url, data={"description": caption, "access_token": token}, files={"source": f}, timeout=120)
-        else:
-            url = f"https://graph.facebook.com/v20.0/{page_id}/photos"
-            with open(media_path, "rb") as f:
-                res = requests.post(url, data={"caption": caption, "access_token": token}, files={"source": f}, timeout=60)
+        url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){page_id}/feed"
+        res = requests.post(
+            url,
+            data={"message": caption, "access_token": token},
+            timeout=60,
+        )
         res.raise_for_status()
-        print("Facebook published.")
+        print("Facebook published (TEXT-ONLY).")
+        return True
     except Exception as e:
-        print(f"Facebook error: {e}")
+        print(f"Facebook text error: {e}")
+        return False
 
 
-def publish_instagram(caption, media_path, is_video=False):
-    ig_id = os.environ.get("IG_USER_ID")
-    token = os.environ.get("FB_ACCESS_TOKEN")
-    if not (ig_id and token):
-        return
+def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
+    if not (media_path and os.path.exists(media_path)):
+        return False
 
-    resource_type = "video" if is_video else "image"
+    resource_type = "video" if as_video else "image"
     public_url, public_id = upload_to_cloudinary(media_path, resource_type=resource_type)
     if not public_url:
-        print("Instagram skipped: CLOUDINARY_URL missing.")
-        return
+        print(f"Instagram skipped ({resource_type}): Cloudinary upload failed or CLOUDINARY_URL missing.")
+        return False
 
     try:
-        create_url = f"https://graph.facebook.com/v20.0/{ig_id}/media"
+        create_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){ig_id}/media"
         payload = {"caption": caption, "access_token": token}
-        if is_video:
+        if as_video:
             payload["media_type"] = "REELS"
             payload["video_url"] = public_url
         else:
@@ -476,50 +641,80 @@ def publish_instagram(caption, media_path, is_video=False):
         res = requests.post(create_url, data=payload, timeout=60).json()
         creation_id = res.get("id")
         if not creation_id:
-            print(f"Instagram container error: {res}")
-            return
+            print(f"Instagram container error ({resource_type}): {res}")
+            return False
 
-        # Reels/Image processing status polling (max 60 seconds)
-        status_url = f"https://graph.facebook.com/v20.0/{creation_id}"
-        for _ in range(12):
-            time.sleep(5)
+        # Processing status polling (video: max 80s, image: max 40s)
+        status_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){creation_id}"
+        max_polls = 16 if as_video else 10
+        wait_sec = 5 if as_video else 4
+        code = None
+        for _ in range(max_polls):
+            time.sleep(wait_sec)
             status_res = requests.get(
                 status_url,
                 params={"fields": "status_code", "access_token": token},
-                timeout=30
+                timeout=30,
             ).json()
             code = status_res.get("status_code")
             if code == "FINISHED":
                 break
             if code == "ERROR":
-                print(f"Instagram processing failed: {status_res}")
-                return
+                print(f"Instagram processing failed ({resource_type}): {status_res}")
+                return False
 
-        pub_url = f"https://graph.facebook.com/v20.0/{ig_id}/media_publish"
+        if code != "FINISHED":
+            print(f"Instagram processing timeout ({resource_type}): last status={code}")
+            return False
+
+        pub_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){ig_id}/media_publish"
         pub_res = requests.post(pub_url, data={"creation_id": creation_id, "access_token": token}, timeout=60)
         pub_res.raise_for_status()
-        print("Instagram published.")
+        print(f"Instagram published ({'REEL' if as_video else 'IMAGE'}).")
+        return True
     except Exception as e:
-        print(f"Instagram error: {e}")
+        print(f"Instagram error ({resource_type}): {e}")
+        return False
     finally:
         # Publish attempt ke baad temporary Cloudinary file hamesha delete karein
         delete_from_cloudinary(public_id, resource_type=resource_type)
+
+
+def publish_instagram(caption, media_path=None, is_video=False, fallback_image_path=None):
+    ig_id = os.environ.get("IG_USER_ID")
+    token = os.environ.get("FB_ACCESS_TOKEN")
+    if not (ig_id and token):
+        return False
+
+    # 1. Video/Reel attempt
+    if is_video and media_path:
+        if _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=True):
+            return True
+        print("Instagram Reel failed — falling back to IMAGE.")
+
+    # 2. Image attempt (IG Graph API text-only support nahi karta)
+    photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
+    if photo_path:
+        return _ig_upload_and_publish(ig_id, token, caption, photo_path, as_video=False)
+
+    print("Instagram skipped: no valid image/video (text-only not supported by IG API).")
+    return False
 
 
 def publish_youtube_short(video_path, title, description, tags=None):
     client_id = os.environ.get("YT_CLIENT_ID")
     client_secret = os.environ.get("YT_CLIENT_SECRET")
     refresh_token = os.environ.get("YT_REFRESH_TOKEN")
-    if not (client_id and client_secret and refresh_token):
-        return
+    if not (client_id and client_secret and refresh_token and video_path and os.path.exists(video_path)):
+        return False
     try:
         creds = Credentials(
             token=None,
             refresh_token=refresh_token,
-            token_uri="https://oauth2.googleapis.com/token",
+            token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
             client_id=client_id,
             client_secret=client_secret,
-            scopes=["https://www.googleapis.com/auth/youtube.upload"],
+            scopes=["[https://www.googleapis.com/auth/youtube.upload](https://www.googleapis.com/auth/youtube.upload)"],
         )
         youtube = build("youtube", "v3", credentials=creds)
         clean_tags = list(dict.fromkeys(["LumoraNews", "News", "Shorts"] + (tags or [])))[:12]
@@ -535,17 +730,19 @@ def publish_youtube_short(video_path, title, description, tags=None):
         media = MediaFileUpload(video_path, chunksize=-1, resumable=True, mimetype="video/mp4")
         youtube.videos().insert(part="snippet,status", body=body, media_body=media).execute()
         print("YouTube Short published.")
+        return True
     except Exception as e:
         print(f"YouTube error: {e}")
+        return False
 
 
 def publish_linkedin(text):
     token = os.environ.get("LINKEDIN_ACCESS_TOKEN")
     urn = os.environ.get("LINKEDIN_AUTHOR_URN")
     if not (token and urn):
-        return
+        return False
     try:
-        url = "https://api.linkedin.com/v2/ugcPosts"
+        url = "[https://api.linkedin.com/v2/ugcPosts](https://api.linkedin.com/v2/ugcPosts)"
         headers = {
             "Authorization": f"Bearer {token}",
             "X-Restli-Protocol-Version": "2.0.0",
@@ -565,8 +762,10 @@ def publish_linkedin(text):
         res = requests.post(url, headers=headers, json=payload, timeout=30)
         res.raise_for_status()
         print("LinkedIn published.")
+        return True
     except Exception as e:
         print(f"LinkedIn error: {e}")
+        return False
 
 
 def publish_x(text, image_path=None):
@@ -575,7 +774,7 @@ def publish_x(text, image_path=None):
     access_token = os.environ.get("X_ACCESS_TOKEN")
     access_secret = os.environ.get("X_ACCESS_SECRET")
     if not (api_key and api_secret and access_token and access_secret):
-        return
+        return False
     try:
         client = tweepy.Client(
             consumer_key=api_key,
@@ -584,7 +783,7 @@ def publish_x(text, image_path=None):
             access_token_secret=access_secret,
         )
         media_ids = None
-        if image_path:
+        if image_path and os.path.exists(image_path):
             try:
                 auth = tweepy.OAuth1UserHandler(api_key, api_secret, access_token, access_secret)
                 api_v1 = tweepy.API(auth)
@@ -595,85 +794,145 @@ def publish_x(text, image_path=None):
 
         client.create_tweet(text=text[:275], media_ids=media_ids)
         print("X (Twitter) published.")
+        return True
     except Exception as e:
         print(f"X error: {e}")
+        return False
 
 
 # ==========================================
 # 8. MAIN AUTONOMOUS CLONE RUNNER
 # ==========================================
 async def run_clone():
-    ist_hour = get_ist_hour()
+    ist_now = get_ist_now()
+    ist_hour = ist_now.hour
+    ist_minute = ist_now.minute
+    slot_index = get_slot_index(ist_hour, ist_minute)
+    is_first_half = ist_minute < 30
+
     requested = os.environ.get("NEWS_CATEGORY", "auto")
-    category = resolve_category(requested, ist_hour)
+    category = resolve_category(requested, slot_index)
     history = load_history()
 
     news = fetch_high_attention_news(category, history)
     if not news:
-        print(f"No fresh news found for category={category}.")
+        print("No fresh news found across all categories.")
         return
 
+    category = news["category"]
     print(f"Selected [{category}] news: {news['title']}")
-    plan = ai_editor_plan(news)
+
+    fallback_plan = build_fallback_plan(news)
+    try:
+        plan = ai_editor_plan(news)
+        if not isinstance(plan, dict):
+            raise ValueError("Gemini plan was not a dict")
+    except Exception as e:
+        print(f"Gemini editor fallback triggered: {e}")
+        plan = fallback_plan
+
     bg_photo = fetch_background_photo(plan.get("photo_keyword", ""), orientation="portrait")
     use_video_for_social = plan.get("recommended_format") == "VIDEO"
 
-    languages_to_publish = ["en", "hi"] if category == "international" else ["hi"]
-    allow_youtube = ist_hour in YOUTUBE_PRIME_HOURS_IST
-    allow_x = ist_hour in X_PRIME_HOURS_IST
+    if category == "international":
+        if BILINGUAL_INTERNATIONAL:
+            languages_to_publish = ["en", "hi"]
+        else:
+            languages_to_publish = ["en"] if ((slot_index // len(CATEGORY_ROTATION)) % 2 == 0) else ["hi"]
+    else:
+        languages_to_publish = ["hi"]
+
+    allow_youtube = is_first_half and (ist_hour in YOUTUBE_PRIME_HOURS_IST)
+    allow_x = is_first_half and (ist_hour in X_PRIME_HOURS_IST)
+    any_published = False
 
     for lang in languages_to_publish:
         pack = plan.get(lang)
-        if not pack:
-            continue
+        if not isinstance(pack, dict):
+            pack = fallback_plan.get(lang)
 
         # Fixed brand hashtag pakka karna
         brand_tag = "#LumoraNews #HindiNews" if lang == "hi" else "#LumoraNews #WorldNews"
-        if "#LumoraNews" not in pack.get("social_caption", ""):
-            pack["social_caption"] = f"{pack.get('social_caption', '')}\n{brand_tag}".strip()
-        if "#LumoraNews" not in pack.get("linkedin_post", ""):
-            pack["linkedin_post"] = f"{pack.get('linkedin_post', '')}\n#LumoraNews".strip()
+        caption = pack.get("social_caption") or fallback_plan[lang]["social_caption"]
+        if "#LumoraNews" not in caption:
+            caption = f"{caption}\n{brand_tag}".strip()
+
+        linkedin_text = pack.get("linkedin_post") or fallback_plan[lang]["linkedin_post"]
+        if "#LumoraNews" not in linkedin_text:
+            linkedin_text = f"{linkedin_text}\n#LumoraNews".strip()
+
+        badge = pack.get("badge") or fallback_plan[lang]["badge"]
+        headline = pack.get("card_headline") or fallback_plan[lang]["card_headline"]
+        subtext = pack.get("card_subtext") or fallback_plan[lang]["card_subtext"]
+        ticker_text = pack.get("ticker_text") or headline
+        voice_script = pack.get("voice_script") or fallback_plan[lang]["voice_script"]
 
         prefix = f"lumora_{category}_{lang}"
         card_path = f"{prefix}_card.png"
 
-        # 1. Branded 4:5 poster card
-        await render_graphic(
-            pack["badge"], pack["card_headline"], pack["card_subtext"],
-            lang, card_path, vertical_video=False, bg_data_uri=bg_photo
-        )
+        # 1. Branded 4:5 poster card (fail hone par Text-only fallback chalega)
+        try:
+            await render_graphic(
+                badge, headline, subtext,
+                lang, card_path, vertical_video=False, bg_data_uri=bg_photo
+            )
+        except Exception as e:
+            print(f"Card render error (will fall back to TEXT-ONLY on FB): {e}")
+            card_path = None
 
         # 2. Video sirf tab render karein jab YouTube ya Social Video ki zaroorat ho
         video_path = None
         if allow_youtube or use_video_for_social:
             video_path = await create_short_video(
-                pack["badge"], pack["card_headline"], pack["card_subtext"],
-                pack.get("ticker_text", pack["card_headline"]),
-                pack["voice_script"], lang, prefix, bg_data_uri=bg_photo
+                badge, headline, subtext, ticker_text,
+                voice_script, lang, prefix, bg_data_uri=bg_photo
             )
 
         is_social_video = bool(use_video_for_social and video_path)
         social_media = video_path if is_social_video else card_path
 
-        # 3. Har ghante publish hone wale platforms
-        publish_facebook(pack["social_caption"], social_media, is_video=is_social_video)
-        publish_instagram(pack["social_caption"], social_media, is_video=is_social_video)
-        publish_linkedin(pack["linkedin_post"])
+        # 3. Har run par publish hone wale platforms (Video -> Image -> Text fallback)
+        fb_ok = publish_facebook(
+            caption, social_media,
+            is_video=is_social_video, fallback_image_path=card_path
+        )
+        ig_ok = publish_instagram(
+            caption, social_media,
+            is_video=is_social_video, fallback_image_path=card_path
+        )
+        li_ok = publish_linkedin(linkedin_text)
 
         # 4. Quota-guarded platforms
+        yt_ok = False
         if allow_youtube and video_path:
-            publish_youtube_short(
+            yt_ok = publish_youtube_short(
                 video_path,
-                pack["yt_title"],
-                pack["social_caption"],
-                tags=pack.get("yt_tags", []),
+                pack.get("yt_title") or fallback_plan[lang]["yt_title"],
+                caption,
+                tags=pack.get("yt_tags") or fallback_plan[lang]["yt_tags"],
             )
-        if allow_x:
-            publish_x(pack["x_post"], image_path=card_path)
 
-    history.append(news["id"])
-    save_history(history)
-    print(f"Autonomous run complete | IST={ist_hour}:00 | Category={category} | Langs={languages_to_publish}")
+        x_ok = False
+        if allow_x:
+            x_ok = publish_x(
+                pack.get("x_post") or fallback_plan[lang]["x_post"],
+                image_path=card_path,
+            )
+
+        if fb_ok or ig_ok or li_ok or yt_ok or x_ok:
+            any_published = True
+
+    if any_published:
+        history.append(news["id"])
+        save_history(history)
+    else:
+        print("WARNING: No platform succeeded — history not updated so next run can retry.")
+
+    print(
+        f"Autonomous run complete | IST={ist_hour:02d}:{ist_minute:02d} "
+        f"| Slot={slot_index} | Category={category} | Langs={languages_to_publish} "
+        f"| PublishedAny={any_published}"
+    )
 
 
 if __name__ == "__main__":
