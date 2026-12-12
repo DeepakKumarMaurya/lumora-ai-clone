@@ -171,7 +171,7 @@ def fetch_background_photo(keyword, orientation="portrait"):
         return None
     try:
         res = requests.get(
-            "[https://api.pexels.com/v1/search](https://api.pexels.com/v1/search)",
+            "https://api.pexels.com/v1/search",
             headers={"Authorization": api_key},
             params={"query": keyword, "orientation": orientation, "per_page": 3},
             timeout=15,
@@ -439,11 +439,11 @@ def publish_facebook(caption, media_path, is_video=False):
         return
     try:
         if is_video:
-            url = f"[https://graph-video.facebook.com/v20.0/](https://graph-video.facebook.com/v20.0/){page_id}/videos"
+            url = f"https://graph-video.facebook.com/v20.0/{page_id}/videos"
             with open(media_path, "rb") as f:
                 res = requests.post(url, data={"description": caption, "access_token": token}, files={"source": f}, timeout=120)
         else:
-            url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){page_id}/photos"
+            url = f"https://graph.facebook.com/v20.0/{page_id}/photos"
             with open(media_path, "rb") as f:
                 res = requests.post(url, data={"caption": caption, "access_token": token}, files={"source": f}, timeout=60)
         res.raise_for_status()
@@ -465,7 +465,7 @@ def publish_instagram(caption, media_path, is_video=False):
         return
 
     try:
-        create_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){ig_id}/media"
+        create_url = f"https://graph.facebook.com/v20.0/{ig_id}/media"
         payload = {"caption": caption, "access_token": token}
         if is_video:
             payload["media_type"] = "REELS"
@@ -480,7 +480,7 @@ def publish_instagram(caption, media_path, is_video=False):
             return
 
         # Reels/Image processing status polling (max 60 seconds)
-        status_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){creation_id}"
+        status_url = f"https://graph.facebook.com/v20.0/{creation_id}"
         for _ in range(12):
             time.sleep(5)
             status_res = requests.get(
@@ -495,7 +495,7 @@ def publish_instagram(caption, media_path, is_video=False):
                 print(f"Instagram processing failed: {status_res}")
                 return
 
-        pub_url = f"[https://graph.facebook.com/v20.0/](https://graph.facebook.com/v20.0/){ig_id}/media_publish"
+        pub_url = f"https://graph.facebook.com/v20.0/{ig_id}/media_publish"
         pub_res = requests.post(pub_url, data={"creation_id": creation_id, "access_token": token}, timeout=60)
         pub_res.raise_for_status()
         print("Instagram published.")
@@ -516,10 +516,10 @@ def publish_youtube_short(video_path, title, description, tags=None):
         creds = Credentials(
             token=None,
             refresh_token=refresh_token,
-            token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+            token_uri="https://oauth2.googleapis.com/token",
             client_id=client_id,
             client_secret=client_secret,
-            scopes=["[https://www.googleapis.com/auth/youtube.upload](https://www.googleapis.com/auth/youtube.upload)"],
+            scopes=["https://www.googleapis.com/auth/youtube.upload"],
         )
         youtube = build("youtube", "v3", credentials=creds)
         clean_tags = list(dict.fromkeys(["LumoraNews", "News", "Shorts"] + (tags or [])))[:12]
@@ -545,7 +545,7 @@ def publish_linkedin(text):
     if not (token and urn):
         return
     try:
-        url = "[https://api.linkedin.com/v2/ugcPosts](https://api.linkedin.com/v2/ugcPosts)"
+        url = "https://api.linkedin.com/v2/ugcPosts"
         headers = {
             "Authorization": f"Bearer {token}",
             "X-Restli-Protocol-Version": "2.0.0",
