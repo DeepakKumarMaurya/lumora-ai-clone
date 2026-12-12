@@ -3,7 +3,7 @@ name: Lumora News Autonomous AI Clone
 on:
   schedule:
     # 24x7 har ghante exact IST hour par (00:30 UTC = 6:00 AM IST)
-    - cron: '30 * * * *'
+    - cron: '12,42 * * * *'
     # Agar sirf subah 6 baje se raat 11 baje IST chalana ho toh upar wali line hata kar neeche wali use karein:
     # - cron: '30 0-17 * * *'
   workflow_dispatch:
@@ -15,7 +15,9 @@ on:
 
 permissions:
   contents: write
-
+concurrency:
+  group: lumora-news-clone
+  cancel-in-progress: false
 jobs:
   run-clone:
     runs-on: ubuntu-latest
@@ -63,4 +65,4 @@ jobs:
           git config user.name "Lumora AI Clone"
           git config user.email "bot@lumoranews.local"
           git add posted_history.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update posted history" && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update posted history" && git pull --rebase origin main && git push)
