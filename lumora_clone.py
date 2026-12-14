@@ -524,7 +524,7 @@ async def create_short_video(badge, headline, subtext, ticker_text, script, lang
             "-filter_complex", "[0:v][1:v]overlay=x='W-mod(t*220,W+w)':y=1710[v]",
             "-map", "[v]", "-map", "2:a",
             "-c:v", "libx264", "-preset", "veryfast",
-            "-c:a", "aac", "-b:a", "192k",
+            "-c:a", "aac", "-b:a", "64k",
             "-pix_fmt", "yuv420p", "-shortest",
             video_path
         ]
@@ -583,7 +583,8 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
                     files={"source": f},
                     timeout=120,
                 )
-            res.raise_for_status()
+            if not res.ok:
+                raise RuntimeError(f"HTTP {res.status_code}: {res.text[:500]}")
             print("Facebook published (VIDEO).")
             return True
         except Exception as e:
@@ -601,7 +602,8 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
                     files={"source": f},
                     timeout=60,
                 )
-            res.raise_for_status()
+            if not res.ok:
+                raise RuntimeError(f"HTTP {res.status_code}: {res.text[:500]}")
             print("Facebook published (IMAGE).")
             return True
         except Exception as e:
@@ -615,7 +617,8 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
             data={"message": caption, "access_token": token},
             timeout=60,
         )
-        res.raise_for_status()
+        if not res.ok:
+            raise RuntimeError(f"HTTP {res.status_code}: {res.text[:500]}")
         print("Facebook published (TEXT-ONLY).")
         return True
     except Exception as e:
@@ -673,7 +676,8 @@ def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
 
         pub_url = f"{HTTPS}graph.facebook.com/v20.0/{ig_id}/media_publish"
         pub_res = requests.post(pub_url, data={"creation_id": creation_id, "access_token": token}, timeout=60)
-        pub_res.raise_for_status()
+        if not pub_res.ok:
+            raise RuntimeError(f"HTTP {pub_res.status_code}: {pub_res.text[:500]}")
         print(f"Instagram published ({'REEL' if as_video else 'IMAGE'}).")
         return True
     except Exception as e:
@@ -703,6 +707,124 @@ def publish_instagram(caption, media_path=None, is_video=False, fallback_image_p
 
     print("Instagram skipped: no valid image/video (text-only not supported by IG API).")
     return False
+
+
+def _trim_threads_text(text, limit=490):
+    clean = (text or "").strip()
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit(" ", 1)[0].strip()
+    return cut if cut else clean[:limit]
+
+
+def _threads_publish_attempt(threads_user_id, token, text, media_path=None, mode="TEXT"):
+    public_url, public_id = None, None
+    resource_type = "video" if mode == "VIDEO" else "image"
+
+    if mode in ("VIDEO", "IMAGE"):
+        if not (media_path and os.path.exists(media_path)):
+            return False
+        public_url, public_id = upload_to_cloudinary(media_path, resource_type=resource_type)
+        if not public_url:
+            print(f"Threads skipped ({mode}): Cloudinary upload failed or CLOUDINARY_URL missing.")
+            return False
+
+    try:
+        create_url = f"{HTTPS}graph.threads.net/v1.0/{threads_user_id}/threads"
+        payload = {
+            "media_type": mode,
+            "text": _trim_threads_text(text),
+            "access_token": token,
+        }
+        if mode == "VIDEO":
+            payload["video_url"] = public_url
+        elif mode == "IMAGE":
+            payload["image_url"] = public_url
+
+        create_res = requests.post(create_url, data=payload, timeout=60)
+        if not create_res.ok:
+            print(f"Threads container error ({mode}): HTTP {create_res.status_code}: {create_res.text[:500]}")
+            return False
+
+        creation_id = create_res.json().get("id")
+        if not creation_id:
+            print(f"Threads container missing id ({mode}): {create_res.text[:500]}")
+            return False
+
+        # Media processing polling (video: max 80s, image: max 40s)
+        status = None
+        if mode in ("VIDEO", "IMAGE"):
+            status_url = f"{HTTPS}graph.threads.net/v1.0/{creation_id}"
+            max_polls = 16 if mode == "VIDEO" else 10
+            wait_sec = 5 if mode == "VIDEO" else 4
+            for _ in range(max_polls):
+                time.sleep(wait_sec)
+                s_res = requests.get(
+                    status_url,
+                    params={"fields": "status,error_message", "access_token": token},
+                    timeout=30,
+                )
+                if not s_res.ok:
+                    print(f"Threads status error ({mode}): HTTP {s_res.status_code}: {s_res.text[:500]}")
+                    return False
+                status_json = s_res.json()
+                status = status_json.get("status")
+                if status in ("FINISHED", "PUBLISHED"):
+                    break
+                if status in ("ERROR", "EXPIRED"):
+                    print(f"Threads processing failed ({mode}): {status_json}")
+                    return False
+
+            if status not in ("FINISHED", "PUBLISHED"):
+                print(f"Threads processing timeout ({mode}): last status={status}")
+                return False
+        else:
+            time.sleep(2)
+
+        if status == "PUBLISHED":
+            print(f"Threads published ({mode}).")
+            return True
+
+        pub_url = f"{HTTPS}graph.threads.net/v1.0/{threads_user_id}/threads_publish"
+        pub_res = requests.post(
+            pub_url,
+            data={"creation_id": creation_id, "access_token": token},
+            timeout=60,
+        )
+        if not pub_res.ok:
+            raise RuntimeError(f"HTTP {pub_res.status_code}: {pub_res.text[:500]}")
+        print(f"Threads published ({mode}).")
+        return True
+    except Exception as e:
+        print(f"Threads error ({mode}): {e}")
+        return False
+    finally:
+        if public_id:
+            delete_from_cloudinary(public_id, resource_type=resource_type)
+
+
+def publish_threads(caption, media_path=None, is_video=False, fallback_image_path=None):
+    threads_user_id = os.environ.get("THREADS_USER_ID", "").strip()
+    token = os.environ.get("THREADS_ACCESS_TOKEN", "").strip()
+    if not (threads_user_id and token):
+        print("Threads skipped: THREADS_USER_ID or THREADS_ACCESS_TOKEN missing.")
+        return False
+
+    # 1. Video attempt
+    if is_video and media_path:
+        if _threads_publish_attempt(threads_user_id, token, caption, media_path, mode="VIDEO"):
+            return True
+        print("Threads video failed — falling back to IMAGE.")
+
+    # 2. Image attempt
+    photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
+    if photo_path and os.path.exists(photo_path):
+        if _threads_publish_attempt(threads_user_id, token, caption, photo_path, mode="IMAGE"):
+            return True
+        print("Threads image failed — falling back to TEXT.")
+
+    # 3. Text-only fallback
+    return _threads_publish_attempt(threads_user_id, token, caption, None, mode="TEXT")
 
 
 def publish_youtube_short(video_path, title, description, tags=None):
@@ -812,7 +934,6 @@ async def run_clone():
     ist_hour = ist_now.hour
     ist_minute = ist_now.minute
     slot_index = get_slot_index(ist_hour, ist_minute)
-    is_first_half = ist_minute < 30
 
     requested = os.environ.get("NEWS_CATEGORY", "auto")
     category = resolve_category(requested, slot_index)
@@ -846,9 +967,20 @@ async def run_clone():
     else:
         languages_to_publish = ["hi"]
 
-    allow_youtube = is_first_half and (ist_hour in YOUTUBE_PRIME_HOURS_IST)
-    allow_x = is_first_half and (ist_hour in X_PRIME_HOURS_IST)
+    today_str = ist_now.strftime("%Y-%m-%d")
+    yt_hour_key = f"yt_{today_str}_{ist_hour:02d}"
+    x_hour_key = f"x_{today_str}_{ist_hour:02d}"
+
+    allow_youtube = (ist_hour in YOUTUBE_PRIME_HOURS_IST) and (yt_hour_key not in history)
+    allow_x = (ist_hour in X_PRIME_HOURS_IST) and (x_hour_key not in history)
+
+    if not allow_youtube:
+        yt_reason = "already posted this hour" if ist_hour in YOUTUBE_PRIME_HOURS_IST else "not a prime hour"
+        print(f"YouTube skipped ({yt_reason}): IST={ist_hour:02d}:{ist_minute:02d}")
+
     any_published = False
+    yt_published_any = False
+    x_published_any = False
 
     for lang in languages_to_publish:
         pack = plan.get(lang)
@@ -904,30 +1036,42 @@ async def run_clone():
             caption, social_media,
             is_video=is_social_video, fallback_image_path=card_path
         )
+        th_ok = publish_threads(
+            caption, social_media,
+            is_video=is_social_video, fallback_image_path=card_path
+        )
         li_ok = publish_linkedin(linkedin_text)
 
-        # 4. Quota-guarded platforms
+        # 4. Quota-guarded platforms (per hour max 1 baar via history key)
         yt_ok = False
-        if allow_youtube and video_path:
+        if allow_youtube and video_path and not yt_published_any:
             yt_ok = publish_youtube_short(
                 video_path,
                 pack.get("yt_title") or fallback_plan[lang]["yt_title"],
                 caption,
                 tags=pack.get("yt_tags") or fallback_plan[lang]["yt_tags"],
             )
+            if yt_ok:
+                yt_published_any = True
 
         x_ok = False
-        if allow_x:
+        if allow_x and not x_published_any:
             x_ok = publish_x(
                 pack.get("x_post") or fallback_plan[lang]["x_post"],
                 image_path=card_path,
             )
+            if x_ok:
+                x_published_any = True
 
-        if fb_ok or ig_ok or li_ok or yt_ok or x_ok:
+        if fb_ok or ig_ok or th_ok or li_ok or yt_ok or x_ok:
             any_published = True
 
     if any_published:
         history.append(news["id"])
+        if yt_published_any and yt_hour_key not in history:
+            history.append(yt_hour_key)
+        if x_published_any and x_hour_key not in history:
+            history.append(x_hour_key)
         save_history(history)
     else:
         print("WARNING: No platform succeeded — history not updated so next run can retry.")
