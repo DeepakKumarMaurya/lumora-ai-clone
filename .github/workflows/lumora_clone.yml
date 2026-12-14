@@ -1,9 +1,9 @@
 name: Lumora News Autonomous AI Clone
 
 on:
-  schedule:
+  #schedule:
     # 24x7 har ghante exact IST hour par (00:30 UTC = 6:00 AM IST)
-    - cron: '12,42 * * * *'
+    #- cron: '12,42 * * * *'
     # Agar sirf subah 6 baje se raat 11 baje IST chalana ho toh upar wali line hata kar neeche wali use karein:
     # - cron: '30 0-17 * * *'
   workflow_dispatch:
