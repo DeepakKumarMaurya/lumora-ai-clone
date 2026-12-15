@@ -23,20 +23,73 @@ from googleapiclient.http import MediaFileUpload
 # ==========================================
 # 1. CONFIGURATION, FEEDS & QUOTA GUARD
 # ==========================================
-# Split rakha hai taaki copy-paste mein URL Markdown link na bane
 HTTPS = "https" + "://"
 
 HISTORY_FILE = "posted_history.json"
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 
-# Har 30 min par international slot mein alternating 'en' / 'hi' (~48 posts/day total).
-# Dono ek saath post karni hon (~60 posts/day) toh ise True kar dein.
+# Har international slot mein alternating 'en' / 'hi'.
+# Dono ek saath post karni hon toh ise True kar dein.
 BILINGUAL_INTERNATIONAL = False
 
 CATEGORY_ROTATION = ["gaon", "shahar", "trending", "international"]
 
-# Har level ke alag news sources (Google News + Google Trends India)
+# Shaam ko (7:00 PM - 9:59 PM IST) roz 1 Philosophy + Human Psychology poster chalega
+EVENING_PHILOSOPHY_HOURS_IST = {19, 20, 21}
+
+# Har category ka alag visual colour theme
+CATEGORY_THEMES = {
+    "trending": {
+        "accent": "#EF4444",
+        "accent_dark": "#B91C1C",
+        "secondary": "#FACC15",
+        "bg_tint": "rgba(18, 6, 12, 0.88)",
+        "card_bg": "rgba(24, 10, 16, 0.82)",
+        "gradient": "radial-gradient(circle at top right, #3B0D18, #090306 72%)",
+    },
+    "international": {
+        "accent": "#0EA5E9",
+        "accent_dark": "#0369A1",
+        "secondary": "#38BDF8",
+        "bg_tint": "rgba(4, 14, 34, 0.88)",
+        "card_bg": "rgba(8, 22, 48, 0.82)",
+        "gradient": "radial-gradient(circle at top right, #0C2D57, #020817 72%)",
+    },
+    "shahar": {
+        "accent": "#F59E0B",
+        "accent_dark": "#B45309",
+        "secondary": "#FDE68A",
+        "bg_tint": "rgba(20, 15, 7, 0.88)",
+        "card_bg": "rgba(30, 22, 10, 0.82)",
+        "gradient": "radial-gradient(circle at top right, #3D2808, #0A0804 72%)",
+    },
+    "gaon": {
+        "accent": "#10B981",
+        "accent_dark": "#047857",
+        "secondary": "#FBBF24",
+        "bg_tint": "rgba(5, 22, 17, 0.88)",
+        "card_bg": "rgba(8, 32, 25, 0.82)",
+        "gradient": "radial-gradient(circle at top right, #0A3829, #020D0A 72%)",
+    },
+    "philosophy": {
+        "accent": "#D4AF37",
+        "accent_dark": "#927015",
+        "secondary": "#E9D5FF",
+        "bg_tint": "rgba(13, 9, 28, 0.88)",
+        "card_bg": "rgba(22, 16, 46, 0.84)",
+        "gradient": "radial-gradient(circle at top right, #26184D, #070412 75%)",
+    },
+}
+
+# 4 alag poster layouts jo har post par rotate honge
+NEWS_LAYOUT_STYLES = [
+    "classic_breaking",
+    "split_magazine",
+    "glass_center",
+    "headline_banner",
+]
+
 FEED_POOLS = {
     "gaon": [
         f"{HTTPS}news.google.com/rss/search?q=Gram+Panchayat+OR+Kisan+OR+Gaon+OR+Tehsil+news+India&hl=hi&gl=IN&ceid=IN:hi",
@@ -72,14 +125,7 @@ def get_ist_now():
 
 
 def get_slot_index(ist_hour, ist_minute):
-    # Har 30 minute ka alag slot (0 se 47)
     return ist_hour * 2 + (1 if ist_minute >= 30 else 0)
-
-
-def resolve_category(requested_category, slot_index):
-    if requested_category and requested_category != "auto":
-        return requested_category.strip().lower()
-    return CATEGORY_ROTATION[slot_index % len(CATEGORY_ROTATION)]
 
 
 def load_history():
@@ -95,6 +141,33 @@ def load_history():
 def save_history(history):
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history[-500:], f, ensure_ascii=False, indent=2)
+
+
+def resolve_category(requested_category, ist_now, history):
+    if requested_category and requested_category != "auto":
+        return requested_category.strip().lower()
+
+    # Shaam ko (7 PM - 9:59 PM IST) roz 1 baar Philosophy + Human Psychology poster
+    today_str = ist_now.strftime("%Y-%m-%d")
+    phil_key = f"phil_{today_str}"
+    if ist_now.hour in EVENING_PHILOSOPHY_HOURS_IST and phil_key not in history:
+        return "philosophy"
+
+    # Round-robin rotation taaki 30-min ya 1-hour dono schedules mein har category chale
+    last_cat = None
+    for item in reversed(history):
+        if isinstance(item, str) and item.startswith("cat_"):
+            cand = item[4:]
+            if cand in CATEGORY_ROTATION:
+                last_cat = cand
+                break
+
+    if last_cat in CATEGORY_ROTATION:
+        next_idx = (CATEGORY_ROTATION.index(last_cat) + 1) % len(CATEGORY_ROTATION)
+        return CATEGORY_ROTATION[next_idx]
+
+    slot_index = get_slot_index(ist_now.hour, ist_now.minute)
+    return CATEGORY_ROTATION[slot_index % len(CATEGORY_ROTATION)]
 
 
 def news_id(text):
@@ -172,7 +245,6 @@ def _collect_candidates(category, history):
 
 
 def fetch_high_attention_news(category, history):
-    # Agar primary category mein fresh news na mile toh baki categories try karein
     categories_to_try = [category] + [c for c in CATEGORY_ROTATION if c != category]
     candidates = []
     chosen_category = category
@@ -213,7 +285,7 @@ def fetch_high_attention_news(category, history):
     return candidates[0]
 
 
-def fetch_background_photo(keyword, orientation="portrait"):
+def fetch_background_photo(keyword, orientation="portrait", pick_index=0):
     api_key = os.environ.get("PEXELS_API_KEY")
     if not (api_key and keyword):
         return None
@@ -221,14 +293,15 @@ def fetch_background_photo(keyword, orientation="portrait"):
         res = requests.get(
             f"{HTTPS}api.pexels.com/v1/search",
             headers={"Authorization": api_key},
-            params={"query": keyword, "orientation": orientation, "per_page": 3},
+            params={"query": keyword, "orientation": orientation, "per_page": 5},
             timeout=15,
         )
         res.raise_for_status()
         photos = res.json().get("photos", [])
         if not photos:
             return None
-        img_url = photos[0]["src"].get("large2x") or photos[0]["src"].get("original")
+        chosen = photos[pick_index % len(photos)]
+        img_url = chosen["src"].get("large2x") or chosen["src"].get("original")
         img_res = requests.get(img_url, timeout=20)
         img_res.raise_for_status()
         encoded = base64.b64encode(img_res.content).decode("utf-8")
@@ -239,17 +312,104 @@ def fetch_background_photo(keyword, orientation="portrait"):
 
 
 # ==========================================
-# 4. AI EDITOR & FALLBACK PLAN
+# 4. PHILOSOPHY + AI EDITOR & FALLBACK PLAN
 # ==========================================
-def build_fallback_plan(news):
+PHILOSOPHY_TOPICS = [
+    "Overthinking aur man ki shanti ( Stoicism & Indian wisdom )",
+    "Logon ki expectations aur self-worth ki human psychology",
+    "Chhoti daily habits jo insaan ka future badalti hain",
+    "Gusse aur react karne ke bajay respond karne ki psychology",
+    "Comparison trap aur khud ki raah par chalne ka sahas",
+    "Silence, solitude aur mental clarity ki taqat",
+    "Dar (fear of failure) aur action lene ki human psychology",
+]
+
+
+def build_philosophy_fallback(ist_now):
+    quote = "जो चीज़ें आपके नियंत्रण में नहीं हैं, उन पर ऊर्जा खर्च करना ही मानसिक थकान की सबसे बड़ी वजह है।"
+    psych = "मनोविज्ञान कहता है कि हमारा दिमाग अनिश्चितता को खतरे की तरह देखता है, इसलिए वह भविष्य की कल्पना करके खुद को व्यस्त रखता है — जबकि शांति सिर्फ वर्तमान के एक छोटे कदम से आती है।"
+    caption = (
+        f"✨ संध्या चिंतन\n\n“{quote}”\n\n"
+        f"🧠 मानव मनोविज्ञान: {psych}\n\n"
+        f"#LumoraNews #HindiQuotes #HumanPsychology #LifePhilosophy #Mindset"
+    )
+    return {
+        "recommended_format": "IMAGE",
+        "photo_keyword": "calm evening sunset solitary mountain",
+        "hi": {
+            "badge": "संध्या चिंतन  •  दर्शन",
+            "card_headline": quote,
+            "card_subtext": psych,
+            "psychology_note": psych,
+            "ticker_text": f"संध्या चिंतन: {quote}",
+            "social_caption": caption,
+            "linkedin_post": f"{quote}\n\n{psych}\n\n#LumoraNews #Leadership #Psychology #Mindset",
+            "x_post": f"“{quote[:160]}” #LumoraNews #Philosophy",
+            "yt_title": "मन को शांत रखने का गहरा मनोविज्ञान #shorts",
+            "yt_tags": ["LumoraNews", "HumanPsychology", "HindiMotivation", "Philosophy", "Shorts"],
+            "voice_script": f"नमस्कार, ल्युमोरा संध्या चिंतन में आपका स्वागत है। {quote} {psych}",
+        },
+        "en": None,
+    }
+
+
+def generate_philosophy_plan(ist_now):
+    topic = PHILOSOPHY_TOPICS[ist_now.toordinal() % len(PHILOSOPHY_TOPICS)]
+    prompt = f"""
+    You are the thoughtful evening editor of 'Lumora News'.
+    Create a deep, relatable Evening Philosophy & Human Psychology post in natural, modern Hindi (Devanagari script).
+    Today's reflection theme: {topic}
+
+    Rules:
+    - Avoid cliché WhatsApp forwards; write something genuinely insightful, grounded, and memorable.
+    - 'card_headline': 12-18 words poetic yet crystal-clear philosophical truth in Hindi.
+    - 'psychology_note' and 'card_subtext': 20-28 words crisp Human Psychology explanation (1-2 lines) explaining why the human mind behaves this way and how to handle it.
+
+    Return ONLY valid JSON:
+    {{
+      "recommended_format": "IMAGE",
+      "photo_keyword": "2-3 simple English words for a calm, moody, aesthetic Pexels background (e.g., moody sunset ocean, solitary person library, misty forest sunrise, starry night silhouette)",
+      "hi": {{
+        "badge": "संध्या चिंतन  •  दर्शन",
+        "card_headline": "12-18 words deep philosophical line in Devanagari Hindi",
+        "card_subtext": "20-28 words human psychology insight (1-2 lines) in Devanagari Hindi",
+        "psychology_note": "Same 20-28 words human psychology insight in Devanagari Hindi",
+        "ticker_text": "15-20 words calm evening thought in Devanagari Hindi",
+        "social_caption": "Warm Hindi caption with the quote, 1-2 line psychology takeaway, and 5 hashtags including #LumoraNews #HumanPsychology",
+        "linkedin_post": "Thoughtful Hindi reflection for professionals with 3 hashtags including #LumoraNews",
+        "x_post": "Crisp Hindi philosophical quote under 230 characters with #LumoraNews",
+        "yt_title": "Catchy Hindi psychology/philosophy Shorts title under 65 chars ending with #shorts",
+        "yt_tags": ["LumoraNews", "HumanPsychology", "HindiPhilosophy", "Mindset", "Shorts"],
+        "voice_script": "25-32 seconds calm, warm Hindi voiceover script (no emojis, no hashtags)"
+      }},
+      "en": null
+    }}
+    """
+    return call_gemini_json(prompt, timeout=40)
+
+
+def build_fallback_plan(news, include_psych=False):
     title = strip_html(news.get("title", "ताज़ा अपडेट"))[:120]
-    summary = strip_html(news.get("summary", title))[:180]
-    if not summary:
-        summary = title
+    summary = strip_html(news.get("summary", title))[:180] or title
+    psych_hi = (
+        "बड़ी खबरों के समय इंसान का दिमाग तुरंत निष्कर्ष पर पहुंचना चाहता है, इसलिए तथ्यों की पुष्टि के बाद ही राय बनाना समझदारी है।"
+        if include_psych else ""
+    )
+    psych_en = (
+        "During fast-moving news, the human brain seeks instant certainty—pausing to verify facts prevents emotional bias."
+        if include_psych else ""
+    )
 
     badge_hi = "अंतरराष्ट्रीय" if news["category"] == "international" else "बड़ी खबर"
-    caption_hi = f"{title}\n\n{summary}\n\n#LumoraNews #HindiNews #BreakingNews #IndiaNews"
-    caption_en = f"{title}\n\n{summary}\n\n#LumoraNews #WorldNews #BreakingNews #GlobalUpdates"
+    caption_hi = f"{title}\n\n{summary}"
+    if psych_hi:
+        caption_hi += f"\n\n🧠 मानव मनोविज्ञान: {psych_hi}"
+    caption_hi += "\n\n#LumoraNews #HindiNews #BreakingNews #IndiaNews"
+
+    caption_en = f"{title}\n\n{summary}"
+    if psych_en:
+        caption_en += f"\n\n🧠 Mind Note: {psych_en}"
+    caption_en += "\n\n#LumoraNews #WorldNews #BreakingNews #GlobalUpdates"
 
     return {
         "recommended_format": "IMAGE",
@@ -258,6 +418,7 @@ def build_fallback_plan(news):
             "badge": badge_hi,
             "card_headline": title,
             "card_subtext": summary,
+            "psychology_note": psych_hi,
             "ticker_text": title,
             "social_caption": caption_hi,
             "linkedin_post": f"{title}\n\n{summary}\n#LumoraNews #India",
@@ -270,6 +431,7 @@ def build_fallback_plan(news):
             "badge": "WORLD NEWS",
             "card_headline": title,
             "card_subtext": summary,
+            "psychology_note": psych_en,
             "ticker_text": title,
             "social_caption": caption_en,
             "linkedin_post": f"{title}\n\n{summary}\n#LumoraNews #WorldNews",
@@ -281,7 +443,7 @@ def build_fallback_plan(news):
     }
 
 
-def ai_editor_plan(news):
+def ai_editor_plan(news, include_psych=False):
     if news["category"] == "international":
         lang_rule = (
             "This is International news. Generate complete content in BOTH "
@@ -293,6 +455,15 @@ def ai_editor_plan(news):
             "'hi' (natural Hindi in Devanagari script). Set 'en' strictly to null."
         )
 
+    if include_psych:
+        psych_rule = (
+            "IMPORTANT: Also include 'psychology_note' — a crisp 1-2 line (15-22 words) "
+            "Human Psychology insight connected to how people react to or think about this topic. "
+            "Include that 1-2 line insight naturally at the end of 'social_caption' as well."
+        )
+    else:
+        psych_rule = "Set 'psychology_note' to empty string \"\"."
+
     prompt = f"""
     You are the autonomous Chief Editor and Social Media Manager of 'Lumora News'.
     News Category: {news['category']}
@@ -300,6 +471,7 @@ def ai_editor_plan(news):
     Details: {news['summary']}
 
     Language Rule: {lang_rule}
+    Psychology Rule: {psych_rule}
     Format Decision: Decide whether social feeds (FB/IG) should get a 'VIDEO' (major breaking, high-emotion, or explainer news) or 'IMAGE' (quick news update).
 
     Return ONLY valid JSON with this exact schema:
@@ -310,6 +482,7 @@ def ai_editor_plan(news):
         "badge": "ब्रेकिंग न्यूज़" or "बड़ी खबर" or "गाँव-शहर" or "अंतरराष्ट्रीय",
         "card_headline": "8-12 words punchy headline in Devanagari Hindi",
         "card_subtext": "20-25 words crisp summary in Devanagari Hindi",
+        "psychology_note": "1-2 line human psychology insight in Devanagari Hindi or empty string",
         "ticker_text": "15-20 words single-line breaking ticker in Devanagari Hindi",
         "social_caption": "Engaging Hindi caption for Instagram & Facebook with 5 relevant hashtags including #LumoraNews",
         "linkedin_post": "Professional analytical Hindi post for LinkedIn with 3 hashtags including #LumoraNews",
@@ -325,97 +498,418 @@ def ai_editor_plan(news):
 
 
 # ==========================================
-# 5. MEDIA STUDIO (GRAPHIC CARD + TICKER VIDEO)
+# 5. MEDIA STUDIO (5 POSTER STYLES + MOTION VIDEO)
 # ==========================================
-async def render_graphic(badge, headline, subtext, lang, output_path, vertical_video=False, bg_data_uri=None):
+async def render_graphic(
+    badge,
+    headline,
+    subtext,
+    lang,
+    output_path,
+    vertical_video=False,
+    bg_data_uri=None,
+    category="trending",
+    layout_style="classic_breaking",
+    psychology_note="",
+):
     width = 1080
     height = 1920 if vertical_video else 1350
-    footer_text = "ल्युमोरा न्यूज़  •  तेज़ और सटीक खबरें" if lang == "hi" else "LUMORA NEWS  •  VERIFIED GLOBAL UPDATES"
+    theme = CATEGORY_THEMES.get(category, CATEGORY_THEMES["trending"])
+    accent = theme["accent"]
+    secondary = theme["secondary"]
+    card_bg = theme["card_bg"]
+
+    if category == "philosophy":
+        footer_text = "ल्युमोरा संध्या चिंतन  •  दर्शन और मनोविज्ञान"
+        brand_sub = "CHINTAN"
+    elif lang == "hi":
+        footer_text = "ल्युमोरा न्यूज़  •  तेज़ और सटीक खबरें"
+        brand_sub = "NEWS"
+    else:
+        footer_text = "LUMORA NEWS  •  VERIFIED GLOBAL UPDATES"
+        brand_sub = "NEWS"
+
     font_family = "'Noto Sans Devanagari', sans-serif" if lang == "hi" else "'DejaVu Sans', sans-serif"
 
     safe_badge = html_lib.escape(str(badge or ""))
     safe_headline = html_lib.escape(str(headline or ""))
     safe_subtext = html_lib.escape(str(subtext or ""))
+    safe_psych = html_lib.escape(str(psychology_note or "").strip())
 
-    if bg_data_uri:
+    psych_label = "मानव मनोविज्ञान:" if lang == "hi" else "MIND NOTE:"
+    psych_html = (
+        f'<div class="psych-box"><strong>{psych_label}</strong> {safe_psych}</div>'
+        if safe_psych and category != "philosophy"
+        else ""
+    )
+
+    ticker_bar_html = (
+        f'<div class="ticker-bar" style="background:{accent}; border-top:4px solid {secondary}; border-bottom:4px solid {secondary};"></div>'
+        if vertical_video
+        else ""
+    )
+    bottom_padding = "240px" if vertical_video else "64px"
+    footer_pos = f"position: {'absolute' if vertical_video else 'static'}; bottom: 28px; left: 68px; right: 68px;"
+
+    # 1. DEDICATED PHILOSOPHY + HUMAN PSYCHOLOGY POSTER
+    if category == "philosophy" or layout_style == "philosophy_card":
         bg_css = (
-            f"linear-gradient(180deg, rgba(2,6,23,0.78) 0%, rgba(2,6,23,0.48) 38%, "
+            f"linear-gradient(180deg, rgba(8,5,20,0.80) 0%, rgba(12,8,30,0.72) 45%, rgba(6,4,16,0.95) 100%), "
+            f"url('{bg_data_uri}') center/cover no-repeat"
+            if bg_data_uri
+            else theme["gradient"]
+        )
+        html_content = f"""
+        <html><head><meta charset="utf-8" />
+        <style>
+          html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
+          body {{
+            position: relative; width: {width}px; height: {height}px;
+            background: {bg_css}; color: #F8FAFC; font-family: {font_family};
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 68px 68px {bottom_padding} 68px;
+          }}
+          .topbar {{
+            display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 2px solid rgba(212, 175, 55, 0.45); padding-bottom: 24px;
+          }}
+          .brand {{ font-size: 42px; font-weight: 900; letter-spacing: 2px; }}
+          .brand span {{ color: {accent}; }}
+          .badge {{
+            background: rgba(212, 175, 55, 0.16); border: 2px solid {accent};
+            color: {secondary}; padding: 12px 26px; border-radius: 999px;
+            font-size: 28px; font-weight: 700;
+          }}
+          .center-wrap {{
+            margin: auto 0; text-align: center; padding: 36px 24px;
+          }}
+          .quote-mark {{
+            font-size: 110px; line-height: 0.7; color: {accent}; opacity: 0.85; margin-bottom: 18px;
+          }}
+          .quote-text {{
+            font-size: {'64px' if vertical_video else '56px'};
+            font-weight: 800; line-height: 1.38; color: #FFFFFF;
+            text-shadow: 0 4px 20px rgba(0,0,0,0.75); margin-bottom: 42px;
+          }}
+          .divider {{
+            width: 140px; height: 4px; background: {accent}; margin: 0 auto 38px auto; border-radius: 4px;
+          }}
+          .psych-card {{
+            background: rgba(22, 16, 46, 0.84); border: 2px solid rgba(212, 175, 55, 0.45);
+            border-radius: 20px; padding: 28px 34px; text-align: left;
+          }}
+          .psych-title {{
+            color: {accent}; font-size: 26px; font-weight: 800; letter-spacing: 1px; margin-bottom: 10px;
+          }}
+          .psych-body {{
+            font-size: {'36px' if vertical_video else '32px'}; line-height: 1.5; color: #E2E8F0;
+          }}
+          .footer {{
+            {footer_pos}
+            border-top: 2px solid rgba(212, 175, 55, 0.3); padding-top: 20px;
+            font-size: 28px; color: #CBD5E1; display: flex; justify-content: space-between;
+          }}
+        </style></head>
+        <body>
+          <div class="topbar">
+            <div class="brand">LUMORA <span>{brand_sub}</span></div>
+            <div class="badge">{safe_badge}</div>
+          </div>
+          <div class="center-wrap">
+            <div class="quote-mark">“</div>
+            <div class="quote-text">{safe_headline}</div>
+            <div class="divider"></div>
+            <div class="psych-card">
+              <div class="psych-title">मानव मनोविज्ञान  •  HUMAN PSYCHOLOGY</div>
+              <div class="psych-body">{safe_subtext}</div>
+            </div>
+          </div>
+          {ticker_bar_html}
+          <div class="footer"><div>{footer_text}</div><div>@LumoraNews</div></div>
+        </body></html>
+        """
+
+    # 2. SPLIT MAGAZINE LAYOUT (Top clean photo + Bottom editorial card)
+    elif layout_style == "split_magazine":
+        photo_height = 760 if vertical_video else 540
+        top_bg = (
+            f"url('{bg_data_uri}') center/cover no-repeat"
+            if bg_data_uri
+            else theme["gradient"]
+        )
+        html_content = f"""
+        <html><head><meta charset="utf-8" />
+        <style>
+          html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
+          body {{
+            position: relative; width: {width}px; height: {height}px;
+            background: #070B14; color: #F8FAFC; font-family: {font_family};
+            display: flex; flex-direction: column;
+          }}
+          .hero-photo {{
+            position: relative; width: 1080px; height: {photo_height}px;
+            background: {top_bg}; border-bottom: 8px solid {accent};
+            padding: 48px 64px; display: flex; flex-direction: column; justify-content: space-between;
+          }}
+          .hero-shade {{
+            position: absolute; inset: 0;
+            background: linear-gradient(180deg, rgba(2,6,23,0.68) 0%, rgba(2,6,23,0.10) 55%, rgba(2,6,23,0.75) 100%);
+          }}
+          .topbar {{
+            position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center;
+          }}
+          .brand {{ font-size: 42px; font-weight: 900; letter-spacing: 2px; text-shadow: 0 2px 10px rgba(0,0,0,0.8); }}
+          .brand span {{ color: {accent}; }}
+          .badge {{
+            position: relative; z-index: 2; align-self: flex-start;
+            background: {accent}; color: #FFFFFF; padding: 12px 26px;
+            border-radius: 8px; font-size: 30px; font-weight: 800;
+          }}
+          .panel {{
+            flex: 1; background: {theme['gradient']};
+            padding: 44px 68px {bottom_padding} 68px;
+            display: flex; flex-direction: column; justify-content: space-between;
+          }}
+          .headline {{
+            font-size: {'64px' if vertical_video else '56px'};
+            font-weight: 900; line-height: 1.28; color: #FFFFFF; margin-bottom: 24px;
+          }}
+          .subtext {{
+            font-size: {'36px' if vertical_video else '32px'};
+            line-height: 1.46; color: #E2E8F0;
+            border-left: 6px solid {secondary}; padding-left: 22px;
+          }}
+          .psych-box {{
+            margin-top: 20px; background: rgba(255,255,255,0.08);
+            border-radius: 12px; padding: 16px 22px; font-size: 28px; color: {secondary}; line-height: 1.4;
+          }}
+          .footer {{
+            {footer_pos}
+            border-top: 2px solid rgba(148,163,184,0.28); padding-top: 18px;
+            font-size: 28px; color: #CBD5E1; display: flex; justify-content: space-between;
+          }}
+        </style></head>
+        <body>
+          <div class="hero-photo">
+            <div class="hero-shade"></div>
+            <div class="topbar"><div class="brand">LUMORA <span>{brand_sub}</span></div></div>
+            <div class="badge">{safe_badge}</div>
+          </div>
+          <div class="panel">
+            <div>
+              <div class="headline">{safe_headline}</div>
+              <div class="subtext">{safe_subtext}</div>
+              {psych_html}
+            </div>
+            <div class="footer"><div>{footer_text}</div><div>@LumoraNews</div></div>
+          </div>
+          {ticker_bar_html}
+        </body></html>
+        """
+
+    # 3. FROSTED GLASS CENTER CARD LAYOUT
+    elif layout_style == "glass_center":
+        bg_css = (
+            f"linear-gradient(180deg, rgba(2,6,23,0.62) 0%, rgba(2,6,23,0.78) 100%), "
+            f"url('{bg_data_uri}') center/cover no-repeat"
+            if bg_data_uri
+            else theme["gradient"]
+        )
+        html_content = f"""
+        <html><head><meta charset="utf-8" />
+        <style>
+          html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
+          body {{
+            position: relative; width: {width}px; height: {height}px;
+            background: {bg_css}; color: #F8FAFC; font-family: {font_family};
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 64px 64px {bottom_padding} 64px;
+          }}
+          .topbar {{ display: flex; justify-content: space-between; align-items: center; }}
+          .brand {{ font-size: 44px; font-weight: 900; letter-spacing: 2px; }}
+          .brand span {{ color: {accent}; }}
+          .glass-card {{
+            margin: auto 0; background: {card_bg};
+            border: 2px solid rgba(255,255,255,0.18);
+            border-top: 12px solid {accent};
+            border-radius: 28px; padding: 48px 46px;
+            box-shadow: 0 24px 60px rgba(0,0,0,0.65);
+          }}
+          .badge {{
+            display: inline-block; background: {accent}; color: #FFFFFF;
+            padding: 10px 24px; border-radius: 8px; font-size: 28px; font-weight: 800; margin-bottom: 26px;
+          }}
+          .headline {{
+            font-size: {'66px' if vertical_video else '58px'};
+            font-weight: 900; line-height: 1.28; color: #FFFFFF; margin-bottom: 28px;
+          }}
+          .subtext {{
+            font-size: {'37px' if vertical_video else '33px'};
+            line-height: 1.48; color: #E2E8F0;
+          }}
+          .psych-box {{
+            margin-top: 24px; border-top: 1px solid rgba(255,255,255,0.2);
+            padding-top: 18px; font-size: 28px; color: {secondary}; line-height: 1.42;
+          }}
+          .footer {{
+            {footer_pos}
+            border-top: 2px solid rgba(148,163,184,0.35); padding-top: 20px;
+            font-size: 28px; color: #CBD5E1; display: flex; justify-content: space-between;
+          }}
+        </style></head>
+        <body>
+          <div class="topbar">
+            <div class="brand">LUMORA <span>{brand_sub}</span></div>
+            <div style="color:{secondary}; font-weight:800; font-size:28px;">LIVE UPDATE</div>
+          </div>
+          <div class="glass-card">
+            <div class="badge">{safe_badge}</div>
+            <div class="headline">{safe_headline}</div>
+            <div class="subtext">{safe_subtext}</div>
+            {psych_html}
+          </div>
+          {ticker_bar_html}
+          <div class="footer"><div>{footer_text}</div><div>@LumoraNews</div></div>
+        </body></html>
+        """
+
+    # 4. BOLD HEADLINE BANNER LAYOUT
+    elif layout_style == "headline_banner":
+        bg_css = (
+            f"linear-gradient(180deg, rgba(2,6,23,0.85) 0%, rgba(2,6,23,0.40) 35%, rgba(2,6,23,0.95) 74%, rgba(2,6,23,0.99) 100%), "
+            f"url('{bg_data_uri}') center/cover no-repeat"
+            if bg_data_uri
+            else theme["gradient"]
+        )
+        html_content = f"""
+        <html><head><meta charset="utf-8" />
+        <style>
+          html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
+          body {{
+            position: relative; width: {width}px; height: {height}px;
+            background: {bg_css}; color: #F8FAFC; font-family: {font_family};
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 64px 68px {bottom_padding} 68px;
+          }}
+          .topbar {{
+            display: flex; justify-content: space-between; align-items: center;
+            background: rgba(15,23,42,0.80); padding: 18px 28px; border-radius: 14px;
+            border-left: 10px solid {accent};
+          }}
+          .brand {{ font-size: 42px; font-weight: 900; letter-spacing: 2px; }}
+          .brand span {{ color: {accent}; }}
+          .badge {{
+            background: {secondary}; color: #090D16; padding: 10px 22px;
+            border-radius: 8px; font-size: 28px; font-weight: 900;
+          }}
+          .content {{ margin-top: auto; margin-bottom: 24px; }}
+          .accent-pill {{
+            width: 110px; height: 10px; background: {accent}; border-radius: 6px; margin-bottom: 22px;
+          }}
+          .headline {{
+            font-size: {'70px' if vertical_video else '62px'};
+            font-weight: 900; line-height: 1.26; color: #FFFFFF;
+            text-shadow: 0 4px 18px rgba(0,0,0,0.9); margin-bottom: 28px;
+          }}
+          .subtext {{
+            font-size: {'38px' if vertical_video else '34px'};
+            line-height: 1.46; color: #F1F5F9;
+            background: {card_bg}; border-top: 4px solid {accent};
+            padding: 24px 28px; border-radius: 14px;
+          }}
+          .psych-box {{
+            margin-top: 18px; background: rgba(15,23,42,0.88);
+            border-left: 6px solid {secondary}; padding: 16px 22px;
+            font-size: 28px; color: {secondary}; line-height: 1.4; border-radius: 0 10px 10px 0;
+          }}
+          .footer {{
+            {footer_pos}
+            border-top: 2px solid rgba(148,163,184,0.35); padding-top: 20px;
+            font-size: 28px; color: #CBD5E1; display: flex; justify-content: space-between;
+          }}
+        </style></head>
+        <body>
+          <div class="topbar">
+            <div class="brand">LUMORA <span>{brand_sub}</span></div>
+            <div class="badge">{safe_badge}</div>
+          </div>
+          <div class="content">
+            <div class="accent-pill"></div>
+            <div class="headline">{safe_headline}</div>
+            <div class="subtext">{safe_subtext}</div>
+            {psych_html}
+          </div>
+          {ticker_bar_html}
+          <div class="footer"><div>{footer_text}</div><div>@LumoraNews</div></div>
+        </body></html>
+        """
+
+    # 5. CLASSIC TV BREAKING OVERLAY (Default)
+    else:
+        bg_css = (
+            f"linear-gradient(180deg, rgba(2,6,23,0.78) 0%, rgba(2,6,23,0.46) 38%, "
             f"rgba(2,6,23,0.92) 78%, rgba(2,6,23,0.98) 100%), "
             f"url('{bg_data_uri}') center/cover no-repeat"
+            if bg_data_uri
+            else theme["gradient"]
         )
-    else:
-        bg_css = "radial-gradient(circle at top right, #1E293B, #020617 70%)"
-
-    ticker_bar_html = '<div class="ticker-bar"></div>' if vertical_video else ""
-    bottom_padding = "240px" if vertical_video else "70px"
-
-    html_content = f"""
-    <html>
-    <head>
-      <meta charset="utf-8" />
-      <style>
-        html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
-        body {{
-          position: relative;
-          width: {width}px; height: {height}px;
-          background: {bg_css};
-          color: #F8FAFC; font-family: {font_family};
-          display: flex; flex-direction: column; justify-content: space-between;
-          padding: 70px 70px {bottom_padding} 70px;
-        }}
-        .topbar {{
-          display: flex; justify-content: space-between; align-items: center;
-          border-bottom: 4px solid #DC2626; padding-bottom: 26px;
-        }}
-        .brand {{ font-size: 46px; font-weight: 900; letter-spacing: 2px; color: #FFFFFF; }}
-        .brand span {{ color: #EF4444; }}
-        .badge {{
-          background: #DC2626; color: #FFFFFF; padding: 14px 28px;
-          border-radius: 10px; font-size: 32px; font-weight: 800;
-        }}
-        .content {{ margin-top: auto; margin-bottom: 40px; }}
-        .headline {{
-          font-size: {'72px' if vertical_video else '64px'};
-          font-weight: 900; line-height: 1.28; margin-bottom: 36px;
-          color: #FFFFFF; text-shadow: 0 4px 18px rgba(0,0,0,0.85);
-        }}
-        .subtext {{
-          font-size: {'40px' if vertical_video else '36px'};
-          line-height: 1.48; color: #E2E8F0;
-          background: rgba(15, 23, 42, 0.72);
-          border-left: 8px solid #EF4444; padding: 24px 28px; border-radius: 0 12px 12px 0;
-        }}
-        .ticker-bar {{
-          position: absolute; left: 0; top: 1710px;
-          width: 1080px; height: 100px;
-          background: #DC2626;
-          border-top: 4px solid #FACC15; border-bottom: 4px solid #FACC15;
-        }}
-        .footer {{
-          position: {'absolute' if vertical_video else 'static'};
-          bottom: 30px; left: 70px; right: 70px;
-          border-top: 2px solid rgba(148, 163, 184, 0.35); padding-top: 22px;
-          font-size: 30px; color: #CBD5E1; display: flex; justify-content: space-between;
-        }}
-      </style>
-    </head>
-    <body>
-      <div class="topbar">
-        <div class="brand">LUMORA <span>NEWS</span></div>
-        <div class="badge">{safe_badge}</div>
-      </div>
-      <div class="content">
-        <div class="headline">{safe_headline}</div>
-        <div class="subtext">{safe_subtext}</div>
-      </div>
-      {ticker_bar_html}
-      <div class="footer">
-        <div>{footer_text}</div>
-        <div>@LumoraNews</div>
-      </div>
-    </body>
-    </html>
-    """
+        html_content = f"""
+        <html><head><meta charset="utf-8" />
+        <style>
+          html, body, div, span {{ box-sizing: border-box; margin: 0; padding: 0; }}
+          body {{
+            position: relative; width: {width}px; height: {height}px;
+            background: {bg_css}; color: #F8FAFC; font-family: {font_family};
+            display: flex; flex-direction: column; justify-content: space-between;
+            padding: 68px 68px {bottom_padding} 68px;
+          }}
+          .topbar {{
+            display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 4px solid {accent}; padding-bottom: 24px;
+          }}
+          .brand {{ font-size: 46px; font-weight: 900; letter-spacing: 2px; color: #FFFFFF; }}
+          .brand span {{ color: {accent}; }}
+          .badge {{
+            background: {accent}; color: #FFFFFF; padding: 14px 28px;
+            border-radius: 10px; font-size: 32px; font-weight: 800;
+          }}
+          .content {{ margin-top: auto; margin-bottom: 32px; }}
+          .headline {{
+            font-size: {'72px' if vertical_video else '64px'};
+            font-weight: 900; line-height: 1.28; margin-bottom: 30px;
+            color: #FFFFFF; text-shadow: 0 4px 18px rgba(0,0,0,0.85);
+          }}
+          .subtext {{
+            font-size: {'40px' if vertical_video else '36px'};
+            line-height: 1.48; color: #E2E8F0;
+            background: {card_bg};
+            border-left: 8px solid {accent}; padding: 24px 28px; border-radius: 0 12px 12px 0;
+          }}
+          .psych-box {{
+            margin-top: 18px; background: rgba(15,23,42,0.85);
+            border-left: 6px solid {secondary}; padding: 16px 24px;
+            font-size: 28px; color: {secondary}; line-height: 1.42; border-radius: 0 10px 10px 0;
+          }}
+          .footer {{
+            {footer_pos}
+            border-top: 2px solid rgba(148, 163, 184, 0.35); padding-top: 22px;
+            font-size: 30px; color: #CBD5E1; display: flex; justify-content: space-between;
+          }}
+        </style></head>
+        <body>
+          <div class="topbar">
+            <div class="brand">LUMORA <span>{brand_sub}</span></div>
+            <div class="badge">{safe_badge}</div>
+          </div>
+          <div class="content">
+            <div class="headline">{safe_headline}</div>
+            <div class="subtext">{safe_subtext}</div>
+            {psych_html}
+          </div>
+          {ticker_bar_html}
+          <div class="footer"><div>{footer_text}</div><div>@LumoraNews</div></div>
+        </body></html>
+        """
 
     async with async_playwright() as p:
         browser = await p.chromium.launch()
@@ -425,9 +919,15 @@ async def render_graphic(badge, headline, subtext, lang, output_path, vertical_v
         await browser.close()
 
 
-async def render_ticker_strip(ticker_text, lang, output_path):
+async def render_ticker_strip(ticker_text, lang, output_path, category="trending"):
     font_family = "'Noto Sans Devanagari', sans-serif" if lang == "hi" else "'DejaVu Sans', sans-serif"
-    prefix = "ब्रेकिंग न्यूज़  •  " if lang == "hi" else "BREAKING NEWS  •  "
+    if category == "philosophy":
+        prefix = "संध्या चिंतन  •  "
+    elif lang == "hi":
+        prefix = "ब्रेकिंग न्यूज़  •  "
+    else:
+        prefix = "BREAKING NEWS  •  "
+
     safe_line = html_lib.escape(f"{prefix}{ticker_text or ''}   •   LUMORA NEWS")
 
     html_content = f"""
@@ -462,21 +962,24 @@ async def render_ticker_strip(ticker_text, lang, output_path):
         await browser.close()
 
 
-async def generate_voice_safe(script, audio_path, lang="hi"):
+async def generate_voice_safe(script, audio_path, lang="hi", voice_variant=0, calm_mode=False):
     clean_script = (script or "").strip()
     if not clean_script:
         return False
 
-    voices = (
-        [("hi-IN-MadhurNeural", 2), ("hi-IN-SwaraNeural", 1)]
-        if lang == "hi"
-        else [("en-IN-PrabhatNeural", 2), ("en-IN-NeerjaNeural", 1)]
-    )
+    if lang == "hi":
+        pair = [("hi-IN-MadhurNeural", 2), ("hi-IN-SwaraNeural", 2)]
+        voices = pair if voice_variant % 2 == 0 else list(reversed(pair))
+    else:
+        pair = [("en-IN-PrabhatNeural", 2), ("en-IN-NeerjaNeural", 2)]
+        voices = pair if voice_variant % 2 == 0 else list(reversed(pair))
+
+    rate = "-4%" if calm_mode else "+5%"
 
     for voice_name, attempts in voices:
         for attempt in range(1, attempts + 1):
             try:
-                communicate = edge_tts.Communicate(clean_script, voice=voice_name, rate="+5%")
+                communicate = edge_tts.Communicate(clean_script, voice=voice_name, rate=rate)
                 await communicate.save(audio_path)
                 if os.path.exists(audio_path) and os.path.getsize(audio_path) > 500:
                     return True
@@ -484,7 +987,6 @@ async def generate_voice_safe(script, audio_path, lang="hi"):
                 print(f"edge_tts failed ({voice_name}, try {attempt}): {e}")
                 await asyncio.sleep(3)
 
-    # Backup voiceover via free gTTS (agar requirements.txt mein gTTS added ho)
     try:
         from gtts import gTTS
         gTTS(text=clean_script, lang=lang).save(audio_path)
@@ -497,7 +999,20 @@ async def generate_voice_safe(script, audio_path, lang="hi"):
     return False
 
 
-async def create_short_video(badge, headline, subtext, ticker_text, script, lang, prefix, bg_data_uri=None):
+async def create_short_video(
+    badge,
+    headline,
+    subtext,
+    ticker_text,
+    script,
+    lang,
+    prefix,
+    bg_data_uri=None,
+    category="trending",
+    layout_style="classic_breaking",
+    psychology_note="",
+    variant_index=0,
+):
     frame_path = f"{prefix}_frame.png"
     ticker_path = f"{prefix}_ticker.png"
     audio_path = f"{prefix}_voice.mp3"
@@ -505,30 +1020,82 @@ async def create_short_video(badge, headline, subtext, ticker_text, script, lang
 
     try:
         await render_graphic(
-            badge, headline, subtext, lang, frame_path,
-            vertical_video=True, bg_data_uri=bg_data_uri
+            badge,
+            headline,
+            subtext,
+            lang,
+            frame_path,
+            vertical_video=True,
+            bg_data_uri=bg_data_uri,
+            category=category,
+            layout_style=layout_style,
+            psychology_note=psychology_note,
         )
-        await render_ticker_strip(ticker_text or headline, lang, ticker_path)
+        await render_ticker_strip(ticker_text or headline, lang, ticker_path, category=category)
 
-        voice_ok = await generate_voice_safe(script, audio_path, lang=lang)
+        voice_ok = await generate_voice_safe(
+            script,
+            audio_path,
+            lang=lang,
+            voice_variant=variant_index,
+            calm_mode=(category == "philosophy"),
+        )
         if not voice_ok:
             print("Video skipped: voiceover could not be generated (falling back to Image/Text).")
             return None
 
-        # 30 FPS smooth scrolling breaking news ticker overlay
-        cmd = [
+        # Alternating smooth Ken Burns zoom-in / zoom-out motion
+        if variant_index % 2 == 0:
+            zoom_expr = "zoompan=z='min(zoom+0.00009,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1200:s=1080x1920:fps=30"
+        else:
+            zoom_expr = "zoompan=z='if(lte(zoom,1.0),1.08,max(1.001,zoom-0.00009))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1200:s=1080x1920:fps=30"
+
+        # Subtle studio newsroom / calm ambient bed generated via FFmpeg
+        ambient_src = (
+            "sine=f=220:sample_rate=44100"
+            if category == "philosophy"
+            else "anoisesrc=color=pink:sample_rate=44100"
+        )
+
+        cmd_with_ambient = [
             "ffmpeg", "-y",
-            "-framerate", "30", "-loop", "1", "-i", frame_path,
+            "-i", frame_path,
             "-framerate", "30", "-loop", "1", "-i", ticker_path,
             "-i", audio_path,
-            "-filter_complex", "[0:v][1:v]overlay=x='W-mod(t*220,W+w)':y=1710[v]",
-            "-map", "[v]", "-map", "2:a",
+            "-f", "lavfi", "-i", ambient_src,
+            "-filter_complex",
+            (
+                f"[0:v]{zoom_expr}[bg];"
+                f"[bg][1:v]overlay=x='W-mod(t*220,W+w)':y=1710[v];"
+                f"[3:a]lowpass=f=320,volume=0.025[amb];"
+                f"[2:a][amb]amix=inputs=2:duration=first:dropout_transition=2[a]"
+            ),
+            "-map", "[v]", "-map", "[a]",
             "-c:v", "libx264", "-preset", "veryfast",
             "-c:a", "aac", "-b:a", "64k",
             "-pix_fmt", "yuv420p", "-shortest",
-            video_path
+            video_path,
         ]
-        subprocess.run(cmd, check=True)
+
+        try:
+            subprocess.run(cmd_with_ambient, check=True)
+        except Exception as amb_err:
+            print(f"Ambient mix fallback to voice-only video: {amb_err}")
+            cmd_plain = [
+                "ffmpeg", "-y",
+                "-i", frame_path,
+                "-framerate", "30", "-loop", "1", "-i", ticker_path,
+                "-i", audio_path,
+                "-filter_complex",
+                f"[0:v]{zoom_expr}[bg];[bg][1:v]overlay=x='W-mod(t*220,W+w)':y=1710[v]",
+                "-map", "[v]", "-map", "2:a",
+                "-c:v", "libx264", "-preset", "veryfast",
+                "-c:a", "aac", "-b:a", "64k",
+                "-pix_fmt", "yuv420p", "-shortest",
+                video_path,
+            ]
+            subprocess.run(cmd_plain, check=True)
+
         if os.path.exists(video_path) and os.path.getsize(video_path) > 1000:
             return video_path
         return None
@@ -572,7 +1139,6 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
     if not (page_id and token):
         return False
 
-    # 1. Video attempt
     if is_video and media_path and os.path.exists(media_path):
         try:
             url = f"{HTTPS}graph-video.facebook.com/v20.0/{page_id}/videos"
@@ -590,7 +1156,6 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
         except Exception as e:
             print(f"Facebook video error (falling back to IMAGE): {e}")
 
-    # 2. Image attempt
     photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
     if photo_path and os.path.exists(photo_path):
         try:
@@ -609,7 +1174,6 @@ def publish_facebook(caption, media_path=None, is_video=False, fallback_image_pa
         except Exception as e:
             print(f"Facebook photo error (falling back to TEXT): {e}")
 
-    # 3. Text-only fallback
     try:
         url = f"{HTTPS}graph.facebook.com/v20.0/{page_id}/feed"
         res = requests.post(
@@ -651,7 +1215,6 @@ def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
             print(f"Instagram container error ({resource_type}): {res}")
             return False
 
-        # Processing status polling (video: max 80s, image: max 40s)
         status_url = f"{HTTPS}graph.facebook.com/v20.0/{creation_id}"
         max_polls = 16 if as_video else 10
         wait_sec = 5 if as_video else 4
@@ -684,7 +1247,6 @@ def _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=False):
         print(f"Instagram error ({resource_type}): {e}")
         return False
     finally:
-        # Publish attempt ke baad temporary Cloudinary file hamesha delete karein
         delete_from_cloudinary(public_id, resource_type=resource_type)
 
 
@@ -694,13 +1256,11 @@ def publish_instagram(caption, media_path=None, is_video=False, fallback_image_p
     if not (ig_id and token):
         return False
 
-    # 1. Video/Reel attempt
     if is_video and media_path:
         if _ig_upload_and_publish(ig_id, token, caption, media_path, as_video=True):
             return True
         print("Instagram Reel failed — falling back to IMAGE.")
 
-    # 2. Image attempt (IG Graph API text-only support nahi karta)
     photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
     if photo_path:
         return _ig_upload_and_publish(ig_id, token, caption, photo_path, as_video=False)
@@ -751,7 +1311,6 @@ def _threads_publish_attempt(threads_user_id, token, text, media_path=None, mode
             print(f"Threads container missing id ({mode}): {create_res.text[:500]}")
             return False
 
-        # Media processing polling (video: max 80s, image: max 40s)
         status = None
         if mode in ("VIDEO", "IMAGE"):
             status_url = f"{HTTPS}graph.threads.net/v1.0/{creation_id}"
@@ -810,20 +1369,17 @@ def publish_threads(caption, media_path=None, is_video=False, fallback_image_pat
         print("Threads skipped: THREADS_USER_ID or THREADS_ACCESS_TOKEN missing.")
         return False
 
-    # 1. Video attempt
     if is_video and media_path:
         if _threads_publish_attempt(threads_user_id, token, caption, media_path, mode="VIDEO"):
             return True
         print("Threads video failed — falling back to IMAGE.")
 
-    # 2. Image attempt
     photo_path = fallback_image_path if is_video else (media_path or fallback_image_path)
     if photo_path and os.path.exists(photo_path):
         if _threads_publish_attempt(threads_user_id, token, caption, photo_path, mode="IMAGE"):
             return True
         print("Threads image failed — falling back to TEXT.")
 
-    # 3. Text-only fallback
     return _threads_publish_attempt(threads_user_id, token, caption, None, mode="TEXT")
 
 
@@ -849,7 +1405,7 @@ def publish_youtube_short(video_path, title, description, tags=None):
                 "title": title[:95],
                 "description": description,
                 "tags": clean_tags,
-                "categoryId": "25",  # News & Politics
+                "categoryId": "25",
             },
             "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
         }
@@ -934,40 +1490,66 @@ async def run_clone():
     ist_hour = ist_now.hour
     ist_minute = ist_now.minute
     slot_index = get_slot_index(ist_hour, ist_minute)
+    today_str = ist_now.strftime("%Y-%m-%d")
+
+    history = load_history()
+    variant_index = len(history)
 
     requested = os.environ.get("NEWS_CATEGORY", "auto")
-    category = resolve_category(requested, slot_index)
-    history = load_history()
+    category = resolve_category(requested, ist_now, history)
 
-    news = fetch_high_attention_news(category, history)
-    if not news:
-        print("No fresh news found across all categories.")
-        return
+    news = None
+    include_psych = False
 
-    category = news["category"]
-    print(f"Selected [{category}] news: {news['title']}")
+    if category == "philosophy":
+        print(f"Selected [philosophy] Evening Reflection | IST={ist_hour:02d}:{ist_minute:02d}")
+        fallback_plan = build_philosophy_fallback(ist_now)
+        try:
+            plan = generate_philosophy_plan(ist_now)
+            if not isinstance(plan, dict):
+                raise ValueError("Philosophy plan was not a dict")
+        except Exception as e:
+            print(f"Philosophy generator fallback triggered: {e}")
+            plan = fallback_plan
+        layout_style = "philosophy_card"
+    else:
+        news = fetch_high_attention_news(category, history)
+        if not news:
+            print("No fresh news found across all categories.")
+            return
 
-    fallback_plan = build_fallback_plan(news)
-    try:
-        plan = ai_editor_plan(news)
-        if not isinstance(plan, dict):
-            raise ValueError("Gemini plan was not a dict")
-    except Exception as e:
-        print(f"Gemini editor fallback triggered: {e}")
-        plan = fallback_plan
+        category = news["category"]
+        # Har teesri news post par 1-2 line ki Human Psychology insight bhi judegi
+        include_psych = (variant_index % 3 == 0)
+        layout_style = NEWS_LAYOUT_STYLES[variant_index % len(NEWS_LAYOUT_STYLES)]
+        print(
+            f"Selected [{category}] news (layout={layout_style}, psych={include_psych}): {news['title']}"
+        )
 
-    bg_photo = fetch_background_photo(plan.get("photo_keyword", ""), orientation="portrait")
+        fallback_plan = build_fallback_plan(news, include_psych=include_psych)
+        try:
+            plan = ai_editor_plan(news, include_psych=include_psych)
+            if not isinstance(plan, dict):
+                raise ValueError("Gemini plan was not a dict")
+        except Exception as e:
+            print(f"Gemini editor fallback triggered: {e}")
+            plan = fallback_plan
+
+    bg_photo = fetch_background_photo(
+        plan.get("photo_keyword", ""),
+        orientation="portrait",
+        pick_index=variant_index,
+    )
     use_video_for_social = plan.get("recommended_format") == "VIDEO"
 
     if category == "international":
         if BILINGUAL_INTERNATIONAL:
             languages_to_publish = ["en", "hi"]
         else:
-            languages_to_publish = ["en"] if ((slot_index // len(CATEGORY_ROTATION)) % 2 == 0) else ["hi"]
+            languages_to_publish = ["en"] if (variant_index % 2 == 0) else ["hi"]
     else:
         languages_to_publish = ["hi"]
 
-    today_str = ist_now.strftime("%Y-%m-%d")
     yt_hour_key = f"yt_{today_str}_{ist_hour:02d}"
     x_hour_key = f"x_{today_str}_{ist_hour:02d}"
 
@@ -987,9 +1569,14 @@ async def run_clone():
         if not isinstance(pack, dict):
             pack = fallback_plan.get(lang)
 
-        # Fixed brand hashtag pakka karna
         brand_tag = "#LumoraNews #HindiNews" if lang == "hi" else "#LumoraNews #WorldNews"
         caption = pack.get("social_caption") or fallback_plan[lang]["social_caption"]
+        psych_note = (pack.get("psychology_note") or fallback_plan[lang].get("psychology_note") or "").strip()
+
+        if psych_note and category != "philosophy" and psych_note[:25] not in caption:
+            label = "🧠 मानव मनोविज्ञान:" if lang == "hi" else "🧠 Mind Note:"
+            caption = f"{caption}\n\n{label} {psych_note}"
+
         if "#LumoraNews" not in caption:
             caption = f"{caption}\n{brand_tag}".strip()
 
@@ -1006,28 +1593,43 @@ async def run_clone():
         prefix = f"lumora_{category}_{lang}"
         card_path = f"{prefix}_card.png"
 
-        # 1. Branded 4:5 poster card (fail hone par Text-only fallback chalega)
         try:
             await render_graphic(
-                badge, headline, subtext,
-                lang, card_path, vertical_video=False, bg_data_uri=bg_photo
+                badge,
+                headline,
+                subtext,
+                lang,
+                card_path,
+                vertical_video=False,
+                bg_data_uri=bg_photo,
+                category=category,
+                layout_style=layout_style,
+                psychology_note=psych_note,
             )
         except Exception as e:
             print(f"Card render error (will fall back to TEXT-ONLY on FB): {e}")
             card_path = None
 
-        # 2. Video sirf tab render karein jab YouTube ya Social Video ki zaroorat ho
         video_path = None
         if allow_youtube or use_video_for_social:
             video_path = await create_short_video(
-                badge, headline, subtext, ticker_text,
-                voice_script, lang, prefix, bg_data_uri=bg_photo
+                badge,
+                headline,
+                subtext,
+                ticker_text,
+                voice_script,
+                lang,
+                prefix,
+                bg_data_uri=bg_photo,
+                category=category,
+                layout_style=layout_style,
+                psychology_note=psych_note,
+                variant_index=variant_index,
             )
 
         is_social_video = bool(use_video_for_social and video_path)
         social_media = video_path if is_social_video else card_path
 
-        # 3. Har run par publish hone wale platforms (Video -> Image -> Text fallback)
         fb_ok = publish_facebook(
             caption, social_media,
             is_video=is_social_video, fallback_image_path=card_path
@@ -1042,7 +1644,6 @@ async def run_clone():
         )
         li_ok = publish_linkedin(linkedin_text)
 
-        # 4. Quota-guarded platforms (per hour max 1 baar via history key)
         yt_ok = False
         if allow_youtube and video_path and not yt_published_any:
             yt_ok = publish_youtube_short(
@@ -1067,7 +1668,15 @@ async def run_clone():
             any_published = True
 
     if any_published:
-        history.append(news["id"])
+        if category == "philosophy":
+            phil_key = f"phil_{today_str}"
+            if phil_key not in history:
+                history.append(phil_key)
+        else:
+            if news:
+                history.append(news["id"])
+            history.append(f"cat_{category}")
+
         if yt_published_any and yt_hour_key not in history:
             history.append(yt_hour_key)
         if x_published_any and x_hour_key not in history:
@@ -1078,8 +1687,8 @@ async def run_clone():
 
     print(
         f"Autonomous run complete | IST={ist_hour:02d}:{ist_minute:02d} "
-        f"| Slot={slot_index} | Category={category} | Langs={languages_to_publish} "
-        f"| PublishedAny={any_published}"
+        f"| Slot={slot_index} | Category={category} | Layout={layout_style} "
+        f"| Langs={languages_to_publish} | PublishedAny={any_published}"
     )
 
 
