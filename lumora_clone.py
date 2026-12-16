@@ -33,13 +33,38 @@ GEMINI_MODEL = "gemini-3.1-flash-lite"
 # Dono ek saath post karni hon toh ise True kar dein.
 BILINGUAL_INTERNATIONAL = False
 
-CATEGORY_ROTATION = ["gaon", "shahar", "trending", "international"]
+# High-Share Priority Rotation:
+# Har 6 news posts mein: 2 Sarkari Yojana/Jobs, 2 Local District Alerts, 1 Trending, 1 International
+CATEGORY_ROTATION = [
+    "yojana_jobs",
+    "local_alerts",
+    "trending",
+    "yojana_jobs",
+    "local_alerts",
+    "international",
+]
 
 # Shaam ko (7:00 PM - 9:59 PM IST) roz 1 Philosophy + Human Psychology poster chalega
 EVENING_PHILOSOPHY_HOURS_IST = {19, 20, 21}
 
 # Har category ka alag visual colour theme
 CATEGORY_THEMES = {
+    "yojana_jobs": {
+        "accent": "#16A34A",
+        "accent_dark": "#15803D",
+        "secondary": "#FACC15",
+        "bg_tint": "rgba(5, 22, 14, 0.88)",
+        "card_bg": "rgba(8, 34, 22, 0.84)",
+        "gradient": "radial-gradient(circle at top right, #0B3B24, #020D08 72%)",
+    },
+    "local_alerts": {
+        "accent": "#EA580C",
+        "accent_dark": "#C2410C",
+        "secondary": "#FDE047",
+        "bg_tint": "rgba(24, 12, 5, 0.88)",
+        "card_bg": "rgba(36, 18, 8, 0.84)",
+        "gradient": "radial-gradient(circle at top right, #431D07, #0C0602 72%)",
+    },
     "trending": {
         "accent": "#EF4444",
         "accent_dark": "#B91C1C",
@@ -90,20 +115,61 @@ NEWS_LAYOUT_STYLES = [
     "headline_banner",
 ]
 
+# Har caption ke end mein comments badhane wale rotating questions
+COMMENT_TRIGGERS = {
+    "yojana_jobs": [
+        "👇 क्या आपको या आपके परिवार को इस योजना/भर्ती का लाभ मिला है? कमेंट में बताएं!",
+        "👇 आप किस सरकारी योजना या परीक्षा की अगली अपडेट चाहते हैं? नीचे लिखें!",
+        "👇 क्या यह फैसला छात्रों और आम परिवारों के हित में है? अपनी राय दें!",
+    ],
+    "local_alerts": [
+        "👇 आपके जिले या इलाके में अभी क्या हाल है? कमेंट में शहर का नाम लिखें!",
+        "👇 क्या आपके क्षेत्र में भी ऐसा असर या बदलाव दिख रहा है? नीचे बताएं!",
+        "👇 इस ज़रूरी अपडेट को अपने इलाके के ग्रुप में शेयर करें — आपकी इस पर क्या राय है?",
+    ],
+    "gaon": [
+        "👇 आपके गाँव या क्षेत्र में अभी क्या स्थिति है? कमेंट में ज़रूर लिखें!",
+        "👇 क्या किसान और ग्रामीण परिवारों के लिए यह कदम सही है? अपनी राय दें!",
+    ],
+    "shahar": [
+        "👇 आपके शहर में अभी क्या हालात हैं? कमेंट में शहर का नाम लिखें!",
+        "👇 क्या आप इस बदलाव से सहमत हैं? अपनी राय कमेंट में बताएं!",
+    ],
+    "trending": [
+        "👇 क्या आप इस बात से सहमत हैं — हाँ या नहीं? कमेंट में बताएं!",
+        "👇 इस मुद्दे पर आपकी क्या राय है? नीचे कमेंट ज़रूर करें!",
+        "👇 अगर आप इस जगह होते तो क्या फैसला लेते? कमेंट में लिखें!",
+    ],
+    "philosophy": [
+        "👇 क्या आपने भी जीवन में कभी ऐसा महसूस किया है? 'हाँ' लिखकर बताएं!",
+        "👇 आज की इस बात में सबसे ज़रूरी सीख आपको क्या लगी? कमेंट में साझा करें!",
+        "👇 इस पोस्ट को उस एक दोस्त के साथ शेयर करें जिसे आज इसकी ज़रूरत है — आपकी क्या राय है?",
+    ],
+    "international_en": [
+        "👇 Do you agree with this move? Share your thoughts in the comments!",
+        "👇 How do you think this will impact India and the world? Comment below!",
+    ],
+}
+
 FEED_POOLS = {
+    "yojana_jobs": [
+        f"{HTTPS}news.google.com/rss/search?q=Sarkari+Yojana+OR+PM+Kisan+OR+Awas+Yojana+OR+Ration+Card+update&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=Sarkari+Naukri+OR+Vacancy+OR+Admit+Card+OR+Board+Result+India&hl=hi&gl=IN&ceid=IN:hi",
+    ],
+    "local_alerts": [
+        f"{HTTPS}news.google.com/rss/search?q=Mirzapur+OR+Sonbhadra+OR+Varanasi+OR+Prayagraj+OR+Bhilwara+news&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=UP+news+OR+Rajasthan+news+OR+Mausam+alert+OR+Kisan+samachar&hl=hi&gl=IN&ceid=IN:hi",
+    ],
     "gaon": [
         f"{HTTPS}news.google.com/rss/search?q=Gram+Panchayat+OR+Kisan+OR+Gaon+OR+Tehsil+news+India&hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/search?q=Mirzapur+OR+Sonbhadra+OR+Varanasi+OR+Bhilwara+news&hl=hi&gl=IN&ceid=IN:hi",
     ],
     "shahar": [
         f"{HTTPS}news.google.com/rss/search?q=Uttar+Pradesh+OR+Rajasthan+OR+Delhi+OR+Mumbai+city+news&hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/headlines/section/topic/NATION?hl=hi&gl=IN&ceid=IN:hi",
     ],
     "trending": [
         f"{HTTPS}trends.google.com/trending/rss?geo=IN",
         f"{HTTPS}news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/headlines/section/topic/ENTERTAINMENT?hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/headlines/section/topic/SPORTS?hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/headlines/section/topic/NATION?hl=hi&gl=IN&ceid=IN:hi",
     ],
     "international": [
         f"{HTTPS}news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en",
@@ -145,29 +211,47 @@ def save_history(history):
 
 def resolve_category(requested_category, ist_now, history):
     if requested_category and requested_category != "auto":
-        return requested_category.strip().lower()
+        return requested_category.strip().lower(), None
 
     # Shaam ko (7 PM - 9:59 PM IST) roz 1 baar Philosophy + Human Psychology poster
     today_str = ist_now.strftime("%Y-%m-%d")
     phil_key = f"phil_{today_str}"
     if ist_now.hour in EVENING_PHILOSOPHY_HOURS_IST and phil_key not in history:
-        return "philosophy"
+        return "philosophy", None
 
-    # Round-robin rotation taaki 30-min ya 1-hour dono schedules mein har category chale
-    last_cat = None
+    # Index-based round-robin rotation taaki duplicate category weights sahi sequence mein chalen
+    last_rot_idx = None
     for item in reversed(history):
-        if isinstance(item, str) and item.startswith("cat_"):
-            cand = item[4:]
-            if cand in CATEGORY_ROTATION:
-                last_cat = cand
+        if isinstance(item, str) and item.startswith("rot_"):
+            try:
+                last_rot_idx = int(item[4:])
                 break
+            except ValueError:
+                pass
 
-    if last_cat in CATEGORY_ROTATION:
-        next_idx = (CATEGORY_ROTATION.index(last_cat) + 1) % len(CATEGORY_ROTATION)
-        return CATEGORY_ROTATION[next_idx]
+    if last_rot_idx is not None:
+        next_idx = (last_rot_idx + 1) % len(CATEGORY_ROTATION)
+        return CATEGORY_ROTATION[next_idx], next_idx
 
     slot_index = get_slot_index(ist_now.hour, ist_now.minute)
-    return CATEGORY_ROTATION[slot_index % len(CATEGORY_ROTATION)]
+    next_idx = slot_index % len(CATEGORY_ROTATION)
+    return CATEGORY_ROTATION[next_idx], next_idx
+
+
+def ensure_comment_trigger(caption, category, lang, variant_index=0):
+    text = (caption or "").strip()
+    parts = text.split("\n#")
+    body = parts[0].strip()
+    tags = ("\n#" + "\n#".join(parts[1:])) if len(parts) > 1 else ""
+
+    # Agar caption mein pehle se koi sawaal (?) maujood hai toh dobara mat jodein
+    if "?" in body or "؟" in body:
+        return text
+
+    pool_key = category if lang == "hi" else "international_en"
+    pool = COMMENT_TRIGGERS.get(pool_key, COMMENT_TRIGGERS["trending"])
+    question = pool[variant_index % len(pool)]
+    return f"{body}\n\n{question}{tags}".strip()
 
 
 def news_id(text):
@@ -245,11 +329,11 @@ def _collect_candidates(category, history):
 
 
 def fetch_high_attention_news(category, history):
-    categories_to_try = [category] + [c for c in CATEGORY_ROTATION if c != category]
+    unique_order = list(dict.fromkeys([category] + CATEGORY_ROTATION))
     candidates = []
     chosen_category = category
 
-    for cat in categories_to_try:
+    for cat in unique_order:
         found = _collect_candidates(cat, history)
         if found:
             candidates = found
@@ -263,10 +347,17 @@ def fetch_high_attention_news(category, history):
     if len(candidates) == 1:
         return candidates[0]
 
+    focus_hint = ""
+    if chosen_category == "yojana_jobs":
+        focus_hint = "Prioritize actionable Sarkari Yojana benefits, PM Kisan/Awas/Ration updates, Sarkari Naukri vacancies, Admit Cards, or Exam Results that people immediately share on WhatsApp."
+    elif chosen_category == "local_alerts":
+        focus_hint = "Prioritize urgent local district alerts, weather warnings, electricity/road/administration notices, or farmer alerts affecting everyday families."
+
     numbered_list = "\n".join(f"{i}. {c['title']}" for i, c in enumerate(candidates))
     prompt = f"""
     You are the chief news editor of Lumora News. Current slot category: {chosen_category}.
-    From the list below, select the SINGLE news headline that currently has the highest public attention, mass impact, curiosity, or viral potential for Indian audiences.
+    {focus_hint}
+    From the list below, select the SINGLE news headline that has the highest public utility, shareability on WhatsApp, mass impact, or curiosity for Indian audiences.
     Avoid duplicates, clickbait ads, or low-impact stories.
 
     Headlines:
@@ -315,7 +406,7 @@ def fetch_background_photo(keyword, orientation="portrait", pick_index=0):
 # 4. PHILOSOPHY + AI EDITOR & FALLBACK PLAN
 # ==========================================
 PHILOSOPHY_TOPICS = [
-    "Overthinking aur man ki shanti ( Stoicism & Indian wisdom )",
+    "Overthinking aur man ki shanti (Stoicism & Indian wisdom)",
     "Logon ki expectations aur self-worth ki human psychology",
     "Chhoti daily habits jo insaan ka future badalti hain",
     "Gusse aur react karne ke bajay respond karne ki psychology",
@@ -331,6 +422,7 @@ def build_philosophy_fallback(ist_now):
     caption = (
         f"✨ संध्या चिंतन\n\n“{quote}”\n\n"
         f"🧠 मानव मनोविज्ञान: {psych}\n\n"
+        f"👇 क्या आपने भी जीवन में कभी ऐसा महसूस किया है? कमेंट में बताएं!\n"
         f"#LumoraNews #HindiQuotes #HumanPsychology #LifePhilosophy #Mindset"
     )
     return {
@@ -361,9 +453,10 @@ def generate_philosophy_plan(ist_now):
     Today's reflection theme: {topic}
 
     Rules:
-    - Avoid cliché WhatsApp forwards; write something genuinely insightful, grounded, and memorable.
+    - Avoid cliché WhatsApp forwards; write something genuinely insightful, grounded, and memorable that people save and share on WhatsApp.
     - 'card_headline': 12-18 words poetic yet crystal-clear philosophical truth in Hindi.
     - 'psychology_note' and 'card_subtext': 20-28 words crisp Human Psychology explanation (1-2 lines) explaining why the human mind behaves this way and how to handle it.
+    - End 'social_caption' with a warm 1-line question asking viewers to share their experience in comments, followed by 5 hashtags including #LumoraNews #HumanPsychology.
 
     Return ONLY valid JSON:
     {{
@@ -375,7 +468,7 @@ def generate_philosophy_plan(ist_now):
         "card_subtext": "20-28 words human psychology insight (1-2 lines) in Devanagari Hindi",
         "psychology_note": "Same 20-28 words human psychology insight in Devanagari Hindi",
         "ticker_text": "15-20 words calm evening thought in Devanagari Hindi",
-        "social_caption": "Warm Hindi caption with the quote, 1-2 line psychology takeaway, and 5 hashtags including #LumoraNews #HumanPsychology",
+        "social_caption": "Warm Hindi caption with the quote, 1-2 line psychology takeaway, 1 comment-trigger question, and 5 hashtags including #LumoraNews #HumanPsychology",
         "linkedin_post": "Thoughtful Hindi reflection for professionals with 3 hashtags including #LumoraNews",
         "x_post": "Crisp Hindi philosophical quote under 230 characters with #LumoraNews",
         "yt_title": "Catchy Hindi psychology/philosophy Shorts title under 65 chars ending with #shorts",
@@ -400,7 +493,13 @@ def build_fallback_plan(news, include_psych=False):
         if include_psych else ""
     )
 
-    badge_hi = "अंतरराष्ट्रीय" if news["category"] == "international" else "बड़ी खबर"
+    badge_map = {
+        "yojana_jobs": "सरकारी योजना / जॉब्स",
+        "local_alerts": "ज़िला अलर्ट",
+        "international": "अंतरराष्ट्रीय",
+    }
+    badge_hi = badge_map.get(news["category"], "बड़ी खबर")
+
     caption_hi = f"{title}\n\n{summary}"
     if psych_hi:
         caption_hi += f"\n\n🧠 मानव मनोविज्ञान: {psych_hi}"
@@ -451,7 +550,7 @@ def ai_editor_plan(news, include_psych=False):
         )
     else:
         lang_rule = (
-            "This is Local/City/National Indian news. Generate complete content ONLY in "
+            "This is Indian Utility / Local Alert / National news. Generate complete content ONLY in "
             "'hi' (natural Hindi in Devanagari script). Set 'en' strictly to null."
         )
 
@@ -459,7 +558,7 @@ def ai_editor_plan(news, include_psych=False):
         psych_rule = (
             "IMPORTANT: Also include 'psychology_note' — a crisp 1-2 line (15-22 words) "
             "Human Psychology insight connected to how people react to or think about this topic. "
-            "Include that 1-2 line insight naturally at the end of 'social_caption' as well."
+            "Include that 1-2 line insight naturally inside 'social_caption' as well."
         )
     else:
         psych_rule = "Set 'psychology_note' to empty string \"\"."
@@ -472,19 +571,20 @@ def ai_editor_plan(news, include_psych=False):
 
     Language Rule: {lang_rule}
     Psychology Rule: {psych_rule}
-    Format Decision: Decide whether social feeds (FB/IG) should get a 'VIDEO' (major breaking, high-emotion, or explainer news) or 'IMAGE' (quick news update).
+    Comment Engagement Rule: In 'social_caption', ALWAYS include a short, natural 1-line question asking viewers for their opinion or local update (e.g., "आपके इलाके में क्या हाल है?" or "क्या आप इस फैसले से सहमत हैं?") right before the hashtags.
+    Format Decision: Decide whether social feeds (FB/IG) should get a 'VIDEO' (major breaking, high-utility scheme/alert, or explainer news) or 'IMAGE' (quick news update).
 
     Return ONLY valid JSON with this exact schema:
     {{
       "recommended_format": "VIDEO" or "IMAGE",
-      "photo_keyword": "2-3 simple English words to find a relevant stock photo on Pexels (e.g., indian village farm, parliament india, city highway, world map diplomacy)",
+      "photo_keyword": "2-3 simple English words to find a relevant stock photo on Pexels (e.g., indian farmer field, government office india, students exam india, city weather rain)",
       "hi": {{
-        "badge": "ब्रेकिंग न्यूज़" or "बड़ी खबर" or "गाँव-शहर" or "अंतरराष्ट्रीय",
+        "badge": "सरकारी योजना" or "जॉब्स / रिजल्ट" or "ज़रूरी अलर्ट" or "ब्रेकिंग न्यूज़" or "अंतरराष्ट्रीय",
         "card_headline": "8-12 words punchy headline in Devanagari Hindi",
         "card_subtext": "20-25 words crisp summary in Devanagari Hindi",
         "psychology_note": "1-2 line human psychology insight in Devanagari Hindi or empty string",
         "ticker_text": "15-20 words single-line breaking ticker in Devanagari Hindi",
-        "social_caption": "Engaging Hindi caption for Instagram & Facebook with 5 relevant hashtags including #LumoraNews",
+        "social_caption": "Engaging Hindi caption for Instagram & Facebook ending with a 1-line comment-trigger question and 5 relevant hashtags including #LumoraNews",
         "linkedin_post": "Professional analytical Hindi post for LinkedIn with 3 hashtags including #LumoraNews",
         "x_post": "Crisp Hindi tweet under 230 characters with 2 hashtags including #LumoraNews",
         "yt_title": "Catchy Hindi YouTube Shorts title under 70 characters ending with #shorts",
@@ -1044,13 +1144,11 @@ async def create_short_video(
             print("Video skipped: voiceover could not be generated (falling back to Image/Text).")
             return None
 
-        # Alternating smooth Ken Burns zoom-in / zoom-out motion
         if variant_index % 2 == 0:
             zoom_expr = "zoompan=z='min(zoom+0.00009,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1200:s=1080x1920:fps=30"
         else:
             zoom_expr = "zoompan=z='if(lte(zoom,1.0),1.08,max(1.001,zoom-0.00009))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1200:s=1080x1920:fps=30"
 
-        # Subtle studio newsroom / calm ambient bed generated via FFmpeg
         ambient_src = (
             "sine=f=220:sample_rate=44100"
             if category == "philosophy"
@@ -1496,7 +1594,7 @@ async def run_clone():
     variant_index = len(history)
 
     requested = os.environ.get("NEWS_CATEGORY", "auto")
-    category = resolve_category(requested, ist_now, history)
+    category, rot_idx = resolve_category(requested, ist_now, history)
 
     news = None
     include_psych = False
@@ -1579,6 +1677,9 @@ async def run_clone():
 
         if "#LumoraNews" not in caption:
             caption = f"{caption}\n{brand_tag}".strip()
+
+        # Har caption mein comment-trigger sawaal pakka karna
+        caption = ensure_comment_trigger(caption, category, lang, variant_index=variant_index)
 
         linkedin_text = pack.get("linkedin_post") or fallback_plan[lang]["linkedin_post"]
         if "#LumoraNews" not in linkedin_text:
@@ -1675,7 +1776,8 @@ async def run_clone():
         else:
             if news:
                 history.append(news["id"])
-            history.append(f"cat_{category}")
+            if rot_idx is not None:
+                history.append(f"rot_{rot_idx}")
 
         if yt_published_any and yt_hour_key not in history:
             history.append(yt_hour_key)
