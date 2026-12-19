@@ -5,8 +5,11 @@ import time
 import base64
 import asyncio
 import hashlib
+import calendar
 import subprocess
 import html as html_lib
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone, timedelta
 
 import feedparser
@@ -33,23 +36,39 @@ GEMINI_MODEL = "gemini-3.1-flash-lite"
 # Dono ek saath post karni hon toh ise True kar dein.
 BILINGUAL_INTERNATIONAL = False
 
-# High-Share Priority Rotation:
-# Har 6 news posts mein: 2 Sarkari Yojana/Jobs, 2 Local District Alerts, 1 Trending, 1 International
+# High-Viral + Fresh-Vacancy Priority Rotation:
+# Har 6 news posts mein: 2 Real-Time Viral/Social Trending, 2 Fresh Vacancies, 1 Yojana/Local Alert, 1 International
 CATEGORY_ROTATION = [
-    "yojana_jobs",
-    "local_alerts",
-    "trending",
-    "yojana_jobs",
-    "local_alerts",
+    "viral_trending",
+    "new_vacancies",
+    "viral_trending",
+    "yojana_alerts",
+    "new_vacancies",
     "international",
 ]
 
 # Shaam ko (7:00 PM - 9:59 PM IST) roz 1 Philosophy + Human Psychology poster chalega
 EVENING_PHILOSOPHY_HOURS_IST = {19, 20, 21}
 
+# Strict Freshness Cutoff (isse purani koi bhi khabar post nahi hogi)
+CATEGORY_MAX_AGE_HOURS = {
+    "viral_trending": 24,
+    "new_vacancies": 48,
+    "yojana_alerts": 24,
+    "international": 24,
+}
+
 # Har category ka alag visual colour theme
 CATEGORY_THEMES = {
-    "yojana_jobs": {
+    "viral_trending": {
+        "accent": "#EF4444",
+        "accent_dark": "#B91C1C",
+        "secondary": "#FACC15",
+        "bg_tint": "rgba(18, 6, 12, 0.88)",
+        "card_bg": "rgba(24, 10, 16, 0.84)",
+        "gradient": "radial-gradient(circle at top right, #450A18, #090306 72%)",
+    },
+    "new_vacancies": {
         "accent": "#16A34A",
         "accent_dark": "#15803D",
         "secondary": "#FACC15",
@@ -57,21 +76,13 @@ CATEGORY_THEMES = {
         "card_bg": "rgba(8, 34, 22, 0.84)",
         "gradient": "radial-gradient(circle at top right, #0B3B24, #020D08 72%)",
     },
-    "local_alerts": {
+    "yojana_alerts": {
         "accent": "#EA580C",
         "accent_dark": "#C2410C",
         "secondary": "#FDE047",
         "bg_tint": "rgba(24, 12, 5, 0.88)",
         "card_bg": "rgba(36, 18, 8, 0.84)",
         "gradient": "radial-gradient(circle at top right, #431D07, #0C0602 72%)",
-    },
-    "trending": {
-        "accent": "#EF4444",
-        "accent_dark": "#B91C1C",
-        "secondary": "#FACC15",
-        "bg_tint": "rgba(18, 6, 12, 0.88)",
-        "card_bg": "rgba(24, 10, 16, 0.82)",
-        "gradient": "radial-gradient(circle at top right, #3B0D18, #090306 72%)",
     },
     "international": {
         "accent": "#0EA5E9",
@@ -80,22 +91,6 @@ CATEGORY_THEMES = {
         "bg_tint": "rgba(4, 14, 34, 0.88)",
         "card_bg": "rgba(8, 22, 48, 0.82)",
         "gradient": "radial-gradient(circle at top right, #0C2D57, #020817 72%)",
-    },
-    "shahar": {
-        "accent": "#F59E0B",
-        "accent_dark": "#B45309",
-        "secondary": "#FDE68A",
-        "bg_tint": "rgba(20, 15, 7, 0.88)",
-        "card_bg": "rgba(30, 22, 10, 0.82)",
-        "gradient": "radial-gradient(circle at top right, #3D2808, #0A0804 72%)",
-    },
-    "gaon": {
-        "accent": "#10B981",
-        "accent_dark": "#047857",
-        "secondary": "#FBBF24",
-        "bg_tint": "rgba(5, 22, 17, 0.88)",
-        "card_bg": "rgba(8, 32, 25, 0.82)",
-        "gradient": "radial-gradient(circle at top right, #0A3829, #020D0A 72%)",
     },
     "philosophy": {
         "accent": "#D4AF37",
@@ -117,28 +112,20 @@ NEWS_LAYOUT_STYLES = [
 
 # Har caption ke end mein comments badhane wale rotating questions
 COMMENT_TRIGGERS = {
-    "yojana_jobs": [
-        "👇 क्या आपको या आपके परिवार को इस योजना/भर्ती का लाभ मिला है? कमेंट में बताएं!",
-        "👇 आप किस सरकारी योजना या परीक्षा की अगली अपडेट चाहते हैं? नीचे लिखें!",
-        "👇 क्या यह फैसला छात्रों और आम परिवारों के हित में है? अपनी राय दें!",
+    "viral_trending": [
+        "👇 इस वायरल खबर पर आपकी क्या राय है — सही या गलत? कमेंट में लिखें!",
+        "👇 क्या आपने भी सोशल मीडिया पर इसके बारे में देखा? नीचे बताएं!",
+        "👇 अगर आप इस जगह होते तो क्या करते? अपनी राय कमेंट में दें!",
     ],
-    "local_alerts": [
-        "👇 आपके जिले या इलाके में अभी क्या हाल है? कमेंट में शहर का नाम लिखें!",
-        "👇 क्या आपके क्षेत्र में भी ऐसा असर या बदलाव दिख रहा है? नीचे बताएं!",
-        "👇 इस ज़रूरी अपडेट को अपने इलाके के ग्रुप में शेयर करें — आपकी इस पर क्या राय है?",
+    "new_vacancies": [
+        "👇 क्या आप इस नई भर्ती के लिए आवेदन करने वाले हैं? कमेंट में 'YES' लिखें!",
+        "👇 आप किस विभाग (SSC, Railway, Police, Teacher) की नई भर्ती का इंतज़ार कर रहे हैं? नीचे बताएं!",
+        "👇 इस नई वैकेंसी की खबर को अपने तैयारी करने वाले दोस्तों के साथ शेयर करें — आपकी योग्यता क्या है?",
     ],
-    "gaon": [
-        "👇 आपके गाँव या क्षेत्र में अभी क्या स्थिति है? कमेंट में ज़रूर लिखें!",
-        "👇 क्या किसान और ग्रामीण परिवारों के लिए यह कदम सही है? अपनी राय दें!",
-    ],
-    "shahar": [
-        "👇 आपके शहर में अभी क्या हालात हैं? कमेंट में शहर का नाम लिखें!",
-        "👇 क्या आप इस बदलाव से सहमत हैं? अपनी राय कमेंट में बताएं!",
-    ],
-    "trending": [
-        "👇 क्या आप इस बात से सहमत हैं — हाँ या नहीं? कमेंट में बताएं!",
-        "👇 इस मुद्दे पर आपकी क्या राय है? नीचे कमेंट ज़रूर करें!",
-        "👇 अगर आप इस जगह होते तो क्या फैसला लेते? कमेंट में लिखें!",
+    "yojana_alerts": [
+        "👇 आपके जिले या राज्य में इस अपडेट का क्या असर है? कमेंट में शहर का नाम लिखें!",
+        "👇 क्या आपको इस सरकारी योजना या नियम से फायदा मिल रहा है? नीचे बताएं!",
+        "👇 इस ज़रूरी अलर्ट को परिवार के ग्रुप में शेयर करें — आपकी इस पर क्या राय है?",
     ],
     "philosophy": [
         "👇 क्या आपने भी जीवन में कभी ऐसा महसूस किया है? 'हाँ' लिखकर बताएं!",
@@ -146,36 +133,43 @@ COMMENT_TRIGGERS = {
         "👇 इस पोस्ट को उस एक दोस्त के साथ शेयर करें जिसे आज इसकी ज़रूरत है — आपकी क्या राय है?",
     ],
     "international_en": [
-        "👇 Do you agree with this move? Share your thoughts in the comments!",
-        "👇 How do you think this will impact India and the world? Comment below!",
+        "👇 Do you think this global move will affect India? Share your view in the comments!",
+        "👇 What is your take on this big update? Comment below!",
     ],
 }
 
+# Purane manual inputs ke liye alias map
+CATEGORY_ALIASES = {
+    "trending": "viral_trending",
+    "yojana_jobs": "new_vacancies",
+    "local_alerts": "yojana_alerts",
+    "gaon": "yojana_alerts",
+    "shahar": "yojana_alerts",
+}
+
+# Sabhi Google News search feeds mein strict when:1d / when:2d laga hai taaki purani khabar na aaye
 FEED_POOLS = {
-    "yojana_jobs": [
-        f"{HTTPS}news.google.com/rss/search?q=Sarkari+Yojana+OR+PM+Kisan+OR+Awas+Yojana+OR+Ration+Card+update&hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/search?q=Sarkari+Naukri+OR+Vacancy+OR+Admit+Card+OR+Board+Result+India&hl=hi&gl=IN&ceid=IN:hi",
-    ],
-    "local_alerts": [
-        f"{HTTPS}news.google.com/rss/search?q=Mirzapur+OR+Sonbhadra+OR+Varanasi+OR+Prayagraj+OR+Bhilwara+news&hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/search?q=UP+news+OR+Rajasthan+news+OR+Mausam+alert+OR+Kisan+samachar&hl=hi&gl=IN&ceid=IN:hi",
-    ],
-    "gaon": [
-        f"{HTTPS}news.google.com/rss/search?q=Gram+Panchayat+OR+Kisan+OR+Gaon+OR+Tehsil+news+India&hl=hi&gl=IN&ceid=IN:hi",
-    ],
-    "shahar": [
-        f"{HTTPS}news.google.com/rss/search?q=Uttar+Pradesh+OR+Rajasthan+OR+Delhi+OR+Mumbai+city+news&hl=hi&gl=IN&ceid=IN:hi",
-    ],
-    "trending": [
-        f"{HTTPS}trends.google.com/trending/rss?geo=IN",
+    "viral_trending": [
+        f"{HTTPS}news.google.com/rss/search?q=(viral+video+OR+social+media+viral+OR+trending+India+OR+Instagram+viral+OR+X+trending)+when:1d&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=(Bollywood+OR+Cricket+OR+YouTuber+OR+big+controversy+OR+trending+news)+India+when:1d&hl=hi&gl=IN&ceid=IN:hi",
         f"{HTTPS}news.google.com/rss?hl=hi&gl=IN&ceid=IN:hi",
-        f"{HTTPS}news.google.com/rss/headlines/section/topic/NATION?hl=hi&gl=IN&ceid=IN:hi",
+    ],
+    "new_vacancies": [
+        f"{HTTPS}news.google.com/rss/search?q=(new+vacancy+OR+recruitment+notification+OR+bharti+apply+online+OR+registration+begins)+India+-result+-merit+-answer-key+when:2d&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=(SSC+OR+Railway+RRB+OR+Bank+OR+Police+OR+UPSSSC+OR+Teacher+OR+Defence)+(vacancy+OR+bharti+OR+recruitment)+apply+online+-result+when:2d&hl=en-IN&gl=IN&ceid=IN:en",
+    ],
+    "yojana_alerts": [
+        f"{HTTPS}news.google.com/rss/search?q=(PM+Kisan+OR+Sarkari+Yojana+OR+Ration+Card+OR+UPI+OR+Aadhaar+OR+LPG+new+rule)+when:1d&hl=hi&gl=IN&ceid=IN:hi",
+        f"{HTTPS}news.google.com/rss/search?q=(UP+news+OR+Rajasthan+news+OR+Mirzapur+OR+Varanasi+OR+Bhilwara+OR+mausam+alert)+when:1d&hl=hi&gl=IN&ceid=IN:hi",
     ],
     "international": [
+        f"{HTTPS}news.google.com/rss/search?q=(AI+tech+OR+world+breaking+OR+India+global+impact+OR+viral+world)+when:1d&hl=en-IN&gl=IN&ceid=IN:en",
         f"{HTTPS}news.google.com/rss/headlines/section/topic/WORLD?hl=en-IN&gl=IN&ceid=IN:en",
         f"{HTTPS}news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=en-IN&gl=IN&ceid=IN:en",
     ],
 }
+
+GOOGLE_TRENDS_INDIA_RSS = f"{HTTPS}trends.google.com/trending/rss?geo=IN"
 
 # Free API Quota Guard (IST ghante jab YouTube aur X par post jayega — per hour max 1 baar)
 YOUTUBE_PRIME_HOURS_IST = {7, 10, 13, 18, 21}
@@ -211,7 +205,8 @@ def save_history(history):
 
 def resolve_category(requested_category, ist_now, history):
     if requested_category and requested_category != "auto":
-        return requested_category.strip().lower(), None
+        req = requested_category.strip().lower()
+        return CATEGORY_ALIASES.get(req, req), None
 
     # Shaam ko (7 PM - 9:59 PM IST) roz 1 baar Philosophy + Human Psychology poster
     today_str = ist_now.strftime("%Y-%m-%d")
@@ -219,7 +214,7 @@ def resolve_category(requested_category, ist_now, history):
     if ist_now.hour in EVENING_PHILOSOPHY_HOURS_IST and phil_key not in history:
         return "philosophy", None
 
-    # Index-based round-robin rotation taaki duplicate category weights sahi sequence mein chalen
+    # Index-based round-robin rotation
     last_rot_idx = None
     for item in reversed(history):
         if isinstance(item, str) and item.startswith("rot_"):
@@ -244,12 +239,11 @@ def ensure_comment_trigger(caption, category, lang, variant_index=0):
     body = parts[0].strip()
     tags = ("\n#" + "\n#".join(parts[1:])) if len(parts) > 1 else ""
 
-    # Agar caption mein pehle se koi sawaal (?) maujood hai toh dobara mat jodein
     if "?" in body or "؟" in body:
         return text
 
     pool_key = category if lang == "hi" else "international_en"
-    pool = COMMENT_TRIGGERS.get(pool_key, COMMENT_TRIGGERS["trending"])
+    pool = COMMENT_TRIGGERS.get(pool_key, COMMENT_TRIGGERS["viral_trending"])
     question = pool[variant_index % len(pool)]
     return f"{body}\n\n{question}{tags}".strip()
 
@@ -263,6 +257,30 @@ def strip_html(text):
     clean = re.sub(r"<[^>]+>", " ", clean)
     clean = re.sub(r"\s+", " ", clean).strip()
     return clean
+
+
+def _parse_traffic_score(traffic_str):
+    s = (traffic_str or "").upper().replace(",", "").replace("+", "").strip()
+    if not s:
+        return 0
+    mult = 1
+    if s.endswith("M"):
+        mult = 1_000_000
+        s = s[:-1]
+    elif s.endswith("K"):
+        mult = 1_000
+        s = s[:-1]
+    try:
+        return int(float(s) * mult)
+    except ValueError:
+        return 0
+
+
+def _find_child_text(elem, suffix):
+    for child in elem:
+        if child.tag.endswith(suffix) and child.text:
+            return child.text.strip()
+    return ""
 
 
 def call_gemini_json(prompt, timeout=40):
@@ -294,41 +312,159 @@ def call_gemini_json(prompt, timeout=40):
 
 
 # ==========================================
-# 3. PUBLIC ATTENTION RESEARCH ENGINE
+# 3. REAL-TIME TRENDS + FRESH NEWS ENGINE
 # ==========================================
+def _collect_google_trends_candidates(history, max_age_hours=24):
+    """Google Trends India RSS se asli search traffic + linked news headline nikalta hai."""
+    candidates = []
+    seen_batch = set()
+    now_utc = datetime.now(timezone.utc)
+
+    try:
+        res = requests.get(
+            GOOGLE_TRENDS_INDIA_RSS,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; LumoraNewsBot/1.0)"},
+            timeout=15,
+        )
+        res.raise_for_status()
+        root = ET.fromstring(res.content)
+
+        for item in root.iter("item"):
+            trend_term = (item.findtext("title") or "").strip()
+            if not trend_term:
+                continue
+
+            traffic_str = _find_child_text(item, "approx_traffic") or "1K+"
+            traffic_score = _parse_traffic_score(traffic_str)
+
+            # Age check
+            age_hours = 6.0
+            pub_str = (item.findtext("pubDate") or "").strip()
+            if pub_str:
+                try:
+                    pub_dt = parsedate_to_datetime(pub_str)
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                    age_hours = max(0.0, (now_utc - pub_dt.astimezone(timezone.utc)).total_seconds() / 3600.0)
+                    if age_hours > max_age_hours:
+                        continue
+                except Exception:
+                    pass
+
+            # Linked news_item se asli headline aur snippet nikalna
+            news_title = ""
+            news_snippet = ""
+            news_url = ""
+            for child in item:
+                if child.tag.endswith("news_item"):
+                    nt = _find_child_text(child, "news_item_title")
+                    if nt:
+                        news_title = strip_html(nt)
+                        news_snippet = strip_html(_find_child_text(child, "news_item_snippet"))
+                        news_url = _find_child_text(child, "news_item_url")
+                        break
+
+            # Bina real news headline wale bare 1-word trends skip karein
+            if not news_title:
+                continue
+
+            nid = news_id(news_title)
+            tid = f"trend_{news_id(trend_term)}"
+            if nid in history or tid in history or nid in seen_batch:
+                continue
+            seen_batch.add(nid)
+
+            candidates.append({
+                "id": nid,
+                "trend_id": tid,
+                "category": "viral_trending",
+                "title": news_title,
+                "summary": news_snippet or f"Trending on Google India ({traffic_str} searches): {trend_term} — {news_title}",
+                "link": news_url,
+                "age_hours": round(age_hours, 1),
+                "traffic_score": traffic_score,
+                "meta_tag": f"GOOGLE TREND {traffic_str} | {round(age_hours, 1)}h ago | keyword: {trend_term}",
+            })
+    except Exception as e:
+        print(f"Google Trends RSS warning: {e}")
+
+    # Sabse zyada viral search traffic wale topics upar rakhein
+    candidates.sort(key=lambda x: (-x["traffic_score"], x["age_hours"]))
+    return candidates[:8]
+
+
 def _collect_candidates(category, history):
+    max_age_hours = CATEGORY_MAX_AGE_HOURS.get(category, 24)
+    now_utc = datetime.now(timezone.utc)
     candidates = []
     seen_batch = set()
 
-    for url in FEED_POOLS.get(category, FEED_POOLS["trending"]):
+    # Viral/Trending slot mein sabse pehle real-time Google Trends India uthayein
+    if category == "viral_trending":
+        trend_items = _collect_google_trends_candidates(history, max_age_hours=max_age_hours)
+        for t in trend_items:
+            seen_batch.add(t["id"])
+            candidates.append(t)
+
+    urls = FEED_POOLS.get(category, FEED_POOLS["viral_trending"])
+    per_feed_limit = 7
+
+    for url in urls:
+        added_from_feed = 0
         try:
             parsed = feedparser.parse(url)
-            for entry in parsed.entries[:10]:
-                title = (entry.get("title") or "").strip()
+            for entry in parsed.entries[:25]:
+                title = strip_html(entry.get("title") or "")
                 if not title:
                     continue
+
+                # Strict Python-side Freshness Filter (purani news/vacancies block karne ke liye)
+                age_hours = None
+                if entry.get("published_parsed"):
+                    try:
+                        pub_ts = calendar.timegm(entry.published_parsed)
+                        pub_dt = datetime.fromtimestamp(pub_ts, tz=timezone.utc)
+                        age_hours = max(0.0, (now_utc - pub_dt).total_seconds() / 3600.0)
+                    except Exception:
+                        age_hours = None
+
+                if age_hours is not None and age_hours > max_age_hours:
+                    continue
+
+                # New vacancies mein old result / merit list / closed news filter
+                if category == "new_vacancies":
+                    low_title = title.lower()
+                    if any(bad in low_title for bad in ("merit list", "result declared", "result out", "cut off", "cutoff", "answer key")):
+                        continue
+
                 nid = news_id(title)
                 if nid in history or nid in seen_batch:
                     continue
                 seen_batch.add(nid)
+
+                age_display = f"{round(age_hours, 1)}h ago" if age_hours is not None else "fresh"
                 candidates.append({
                     "id": nid,
                     "category": category,
                     "title": title,
                     "summary": strip_html(entry.get("summary", title)) or title,
                     "link": entry.get("link", ""),
+                    "age_hours": round(age_hours, 1) if age_hours is not None else 12.0,
+                    "traffic_score": 0,
+                    "meta_tag": f"{age_display}",
                 })
-                if len(candidates) == 12:
+                added_from_feed += 1
+                if added_from_feed >= per_feed_limit:
                     break
         except Exception as e:
             print(f"Feed parse warning ({url}): {e}")
-        if len(candidates) == 12:
-            break
 
-    return candidates
+    # Google Trends items pehle, phir sabse taza (lowest age_hours) khabrein
+    candidates.sort(key=lambda x: (-x["traffic_score"], x["age_hours"]))
+    return candidates[:15]
 
 
-def fetch_high_attention_news(category, history):
+def fetch_high_attention_news(category, history, ist_now):
     unique_order = list(dict.fromkeys([category] + CATEGORY_ROTATION))
     candidates = []
     chosen_category = category
@@ -347,20 +483,42 @@ def fetch_high_attention_news(category, history):
     if len(candidates) == 1:
         return candidates[0]
 
-    focus_hint = ""
-    if chosen_category == "yojana_jobs":
-        focus_hint = "Prioritize actionable Sarkari Yojana benefits, PM Kisan/Awas/Ration updates, Sarkari Naukri vacancies, Admit Cards, or Exam Results that people immediately share on WhatsApp."
-    elif chosen_category == "local_alerts":
-        focus_hint = "Prioritize urgent local district alerts, weather warnings, electricity/road/administration notices, or farmer alerts affecting everyday families."
+    today_human = ist_now.strftime("%d %B %Y")
 
-    numbered_list = "\n".join(f"{i}. {c['title']}" for i, c in enumerate(candidates))
+    if chosen_category == "viral_trending":
+        focus_hint = (
+            "Pick the SINGLE hottest social-media viral story in India RIGHT NOW — something people on "
+            "Instagram, X (Twitter), and YouTube are actively debating, sharing, or shocked by "
+            "(viral video, big celebrity/cricket/YouTuber buzz, huge public controversy, or sudden breaking event). "
+            "STRICTLY REJECT boring routine minister statements, generic market wrap-ups, or dull local press releases."
+        )
+    elif chosen_category == "new_vacancies":
+        focus_hint = (
+            f"Today's date is {today_human}. Pick ONLY a BRAND-NEW, currently OPEN government/public recruitment "
+            "or major job notification announced in the last 48 hours where candidates can apply right now "
+            "(SSC, Railway, Bank, Police, Teacher, State Govt, Defence, PSU). "
+            "STRICTLY REJECT old/expired vacancies, past exam results, merit lists, or generic career advice."
+        )
+    elif chosen_category == "yojana_alerts":
+        focus_hint = (
+            "Pick the highest-utility fresh update that affects ordinary Indian families immediately "
+            "(new Sarkari Yojana installment/rule, UPI/Bank/Aadhaar/LPG/Train rule change, or urgent weather/district alert)."
+        )
+    else:
+        focus_hint = (
+            "Pick the biggest breaking global or AI/Tech story that Indian youth and Instagram/YouTube audiences will find fascinating."
+        )
+
+    numbered_list = "\n".join(
+        f"{i}. [{c.get('meta_tag', 'fresh')}] {c['title']}"
+        for i, c in enumerate(candidates)
+    )
     prompt = f"""
-    You are the chief news editor of Lumora News. Current slot category: {chosen_category}.
+    You are the viral social media news chief of Lumora News. Today is {today_human}.
+    Current slot category: {chosen_category}.
     {focus_hint}
-    From the list below, select the SINGLE news headline that has the highest public utility, shareability on WhatsApp, mass impact, or curiosity for Indian audiences.
-    Avoid duplicates, clickbait ads, or low-impact stories.
 
-    Headlines:
+    Headlines (all recent):
     {numbered_list}
 
     Return ONLY valid JSON: {{"selected_index": 0}}
@@ -485,17 +643,18 @@ def build_fallback_plan(news, include_psych=False):
     title = strip_html(news.get("title", "ताज़ा अपडेट"))[:120]
     summary = strip_html(news.get("summary", title))[:180] or title
     psych_hi = (
-        "बड़ी खबरों के समय इंसान का दिमाग तुरंत निष्कर्ष पर पहुंचना चाहता है, इसलिए तथ्यों की पुष्टि के बाद ही राय बनाना समझदारी है।"
+        "सोशल मीडिया पर कोई खबर तेजी से फैलते ही दिमाग तुरंत प्रतिक्रिया देता है — लेकिन पूरे तथ्य जानकर राय बनाना ही समझदारी है।"
         if include_psych else ""
     )
     psych_en = (
-        "During fast-moving news, the human brain seeks instant certainty—pausing to verify facts prevents emotional bias."
+        "When news trends fast, the human brain craves instant certainty—checking full context prevents knee-jerk bias."
         if include_psych else ""
     )
 
     badge_map = {
-        "yojana_jobs": "सरकारी योजना / जॉब्स",
-        "local_alerts": "ज़िला अलर्ट",
+        "viral_trending": "ट्रेंडिंग वायरल",
+        "new_vacancies": "नई भर्ती अपडेट",
+        "yojana_alerts": "ज़रूरी अलर्ट",
         "international": "अंतरराष्ट्रीय",
     }
     badge_hi = badge_map.get(news["category"], "बड़ी खबर")
@@ -503,12 +662,12 @@ def build_fallback_plan(news, include_psych=False):
     caption_hi = f"{title}\n\n{summary}"
     if psych_hi:
         caption_hi += f"\n\n🧠 मानव मनोविज्ञान: {psych_hi}"
-    caption_hi += "\n\n#LumoraNews #HindiNews #BreakingNews #IndiaNews"
+    caption_hi += "\n\n#LumoraNews #HindiNews #TrendingIndia #BreakingNews"
 
     caption_en = f"{title}\n\n{summary}"
     if psych_en:
         caption_en += f"\n\n🧠 Mind Note: {psych_en}"
-    caption_en += "\n\n#LumoraNews #WorldNews #BreakingNews #GlobalUpdates"
+    caption_en += "\n\n#LumoraNews #WorldNews #TrendingNow #GlobalUpdates"
 
     return {
         "recommended_format": "IMAGE",
@@ -521,10 +680,10 @@ def build_fallback_plan(news, include_psych=False):
             "ticker_text": title,
             "social_caption": caption_hi,
             "linkedin_post": f"{title}\n\n{summary}\n#LumoraNews #India",
-            "x_post": f"{title[:200]} #LumoraNews #News",
+            "x_post": f"{title[:200]} #LumoraNews #Trending",
             "yt_title": f"{title[:60]} #shorts",
-            "yt_tags": ["LumoraNews", "HindiNews", "Shorts"],
-            "voice_script": f"नमस्कार, आप देख रहे हैं ल्युमोरा न्यूज़। बड़ी खबर: {title}",
+            "yt_tags": ["LumoraNews", "HindiNews", "Trending", "Shorts"],
+            "voice_script": f"नमस्कार, आप देख रहे हैं ल्युमोरा न्यूज़। बड़ी ट्रेंडिंग खबर: {title}",
         },
         "en": {
             "badge": "WORLD NEWS",
@@ -550,8 +709,24 @@ def ai_editor_plan(news, include_psych=False):
         )
     else:
         lang_rule = (
-            "This is Indian Utility / Local Alert / National news. Generate complete content ONLY in "
-            "'hi' (natural Hindi in Devanagari script). Set 'en' strictly to null."
+            "Generate complete content ONLY in 'hi' (sharp, natural contemporary Hindi in Devanagari script). "
+            "Set 'en' strictly to null."
+        )
+
+    if news["category"] == "new_vacancies":
+        style_rule = (
+            "VACANCY STYLE: Write a crisp, actionable NEW JOB ALERT. In 'card_headline', highlight the organization/post name. "
+            "In 'card_subtext', clearly mention key details present in the source (vacancy count, qualification, or apply status) "
+            "— NEVER invent fake dates, salaries, or post counts that are not in the source."
+        )
+    elif news["category"] == "viral_trending":
+        style_rule = (
+            "VIRAL SOCIAL STYLE: Avoid boring newspaper Hindi. Write a punchy, scroll-stopping social media hook in 'card_headline' "
+            "that immediately explains WHY this is trending across India right now."
+        )
+    else:
+        style_rule = (
+            "HIGH-UTILITY STYLE: Clearly explain how this update directly impacts common Indian families, farmers, students, or commuters."
         )
 
     if include_psych:
@@ -564,23 +739,25 @@ def ai_editor_plan(news, include_psych=False):
         psych_rule = "Set 'psychology_note' to empty string \"\"."
 
     prompt = f"""
-    You are the autonomous Chief Editor and Social Media Manager of 'Lumora News'.
+    You are the viral Chief Editor and Social Media Manager of 'Lumora News'.
     News Category: {news['category']}
+    Freshness/Trend Info: {news.get('meta_tag', 'fresh')}
     Headline: {news['title']}
     Details: {news['summary']}
 
     Language Rule: {lang_rule}
+    Editorial Style Rule: {style_rule}
     Psychology Rule: {psych_rule}
-    Comment Engagement Rule: In 'social_caption', ALWAYS include a short, natural 1-line question asking viewers for their opinion or local update (e.g., "आपके इलाके में क्या हाल है?" or "क्या आप इस फैसले से सहमत हैं?") right before the hashtags.
-    Format Decision: Decide whether social feeds (FB/IG) should get a 'VIDEO' (major breaking, high-utility scheme/alert, or explainer news) or 'IMAGE' (quick news update).
+    Comment Engagement Rule: In 'social_caption', ALWAYS include a short, natural 1-line question asking viewers for their opinion right before the hashtags.
+    Format Decision: Choose 'VIDEO' for major viral, high-emotion, or big recruitment/alert news; choose 'IMAGE' for crisp quick updates.
 
     Return ONLY valid JSON with this exact schema:
     {{
       "recommended_format": "VIDEO" or "IMAGE",
-      "photo_keyword": "2-3 simple English words to find a relevant stock photo on Pexels (e.g., indian farmer field, government office india, students exam india, city weather rain)",
+      "photo_keyword": "2-3 simple English words for a relevant Pexels stock photo (e.g., indian students exam, smartphone social media, cricket stadium crowd, government building india)",
       "hi": {{
-        "badge": "सरकारी योजना" or "जॉब्स / रिजल्ट" or "ज़रूरी अलर्ट" or "ब्रेकिंग न्यूज़" or "अंतरराष्ट्रीय",
-        "card_headline": "8-12 words punchy headline in Devanagari Hindi",
+        "badge": "ट्रेंडिंग वायरल" or "नई भर्ती" or "सरकारी अलर्ट" or "ब्रेकिंग न्यूज़" or "अंतरराष्ट्रीय",
+        "card_headline": "8-12 words punchy scroll-stopping headline in Devanagari Hindi",
         "card_subtext": "20-25 words crisp summary in Devanagari Hindi",
         "psychology_note": "1-2 line human psychology insight in Devanagari Hindi or empty string",
         "ticker_text": "15-20 words single-line breaking ticker in Devanagari Hindi",
@@ -588,8 +765,8 @@ def ai_editor_plan(news, include_psych=False):
         "linkedin_post": "Professional analytical Hindi post for LinkedIn with 3 hashtags including #LumoraNews",
         "x_post": "Crisp Hindi tweet under 230 characters with 2 hashtags including #LumoraNews",
         "yt_title": "Catchy Hindi YouTube Shorts title under 70 characters ending with #shorts",
-        "yt_tags": ["LumoraNews", "HindiNews", "Shorts", "topic_tag_1", "topic_tag_2", "topic_tag_3"],
-        "voice_script": "25-35 seconds natural Hindi news anchor script for text-to-speech (no emojis, no hashtags, no special symbols)"
+        "yt_tags": ["LumoraNews", "HindiNews", "TrendingIndia", "Shorts", "topic_tag_1", "topic_tag_2"],
+        "voice_script": "25-35 seconds energetic natural Hindi news anchor script for text-to-speech (no emojis, no hashtags, no special symbols)"
       }},
       "en": null or same object structure in clear English with #LumoraNews hashtags
     }}
@@ -608,13 +785,13 @@ async def render_graphic(
     output_path,
     vertical_video=False,
     bg_data_uri=None,
-    category="trending",
+    category="viral_trending",
     layout_style="classic_breaking",
     psychology_note="",
 ):
     width = 1080
     height = 1920 if vertical_video else 1350
-    theme = CATEGORY_THEMES.get(category, CATEGORY_THEMES["trending"])
+    theme = CATEGORY_THEMES.get(category, CATEGORY_THEMES["viral_trending"])
     accent = theme["accent"]
     secondary = theme["secondary"]
     card_bg = theme["card_bg"]
@@ -729,7 +906,7 @@ async def render_graphic(
         </body></html>
         """
 
-    # 2. SPLIT MAGAZINE LAYOUT (Top clean photo + Bottom editorial card)
+    # 2. SPLIT MAGAZINE LAYOUT
     elif layout_style == "split_magazine":
         photo_height = 760 if vertical_video else 540
         top_bg = (
@@ -1019,12 +1196,14 @@ async def render_graphic(
         await browser.close()
 
 
-async def render_ticker_strip(ticker_text, lang, output_path, category="trending"):
+async def render_ticker_strip(ticker_text, lang, output_path, category="viral_trending"):
     font_family = "'Noto Sans Devanagari', sans-serif" if lang == "hi" else "'DejaVu Sans', sans-serif"
     if category == "philosophy":
         prefix = "संध्या चिंतन  •  "
+    elif category == "new_vacancies":
+        prefix = "नई भर्ती अपडेट  •  "
     elif lang == "hi":
-        prefix = "ब्रेकिंग न्यूज़  •  "
+        prefix = "ट्रेंडिंग न्यूज़  •  "
     else:
         prefix = "BREAKING NEWS  •  "
 
@@ -1108,7 +1287,7 @@ async def create_short_video(
     lang,
     prefix,
     bg_data_uri=None,
-    category="trending",
+    category="viral_trending",
     layout_style="classic_breaking",
     psychology_note="",
     variant_index=0,
@@ -1611,7 +1790,7 @@ async def run_clone():
             plan = fallback_plan
         layout_style = "philosophy_card"
     else:
-        news = fetch_high_attention_news(category, history)
+        news = fetch_high_attention_news(category, history, ist_now)
         if not news:
             print("No fresh news found across all categories.")
             return
@@ -1621,7 +1800,8 @@ async def run_clone():
         include_psych = (variant_index % 3 == 0)
         layout_style = NEWS_LAYOUT_STYLES[variant_index % len(NEWS_LAYOUT_STYLES)]
         print(
-            f"Selected [{category}] news (layout={layout_style}, psych={include_psych}): {news['title']}"
+            f"Selected [{category}] ({news.get('meta_tag', 'fresh')}) "
+            f"(layout={layout_style}, psych={include_psych}): {news['title']}"
         )
 
         fallback_plan = build_fallback_plan(news, include_psych=include_psych)
@@ -1678,7 +1858,6 @@ async def run_clone():
         if "#LumoraNews" not in caption:
             caption = f"{caption}\n{brand_tag}".strip()
 
-        # Har caption mein comment-trigger sawaal pakka karna
         caption = ensure_comment_trigger(caption, category, lang, variant_index=variant_index)
 
         linkedin_text = pack.get("linkedin_post") or fallback_plan[lang]["linkedin_post"]
@@ -1776,6 +1955,8 @@ async def run_clone():
         else:
             if news:
                 history.append(news["id"])
+                if news.get("trend_id"):
+                    history.append(news["trend_id"])
             if rot_idx is not None:
                 history.append(f"rot_{rot_idx}")
 
