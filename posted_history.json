@@ -1,6 +1,4 @@
 [
-  "rot_2",
-  "512a6c9fe38c92fb2fc40490540fa689",
   "rot_3",
   "97c95c4152e871bd46482c31be8db4c0",
   "rot_4",
@@ -498,5 +496,7 @@
   "rot_5",
   "3875435a7aae4acfdd99792064db9d2d",
   "trend_334ec3b15b04f177634c5313570dfcec",
-  "rot_0"
+  "rot_0",
+  "ecb71b381be628842680d120f96a8e99",
+  "rot_1"
 ]
