@@ -1,6 +1,4 @@
 [
-  "rot_0",
-  "ecb71b381be628842680d120f96a8e99",
   "rot_1",
   "54a479b40da3b01833d14b705b30e323",
   "rot_2",
@@ -498,5 +496,7 @@
   "33aa10feab642ca4097063865b78b7cf",
   "rot_5",
   "f0d3509e1ecdf0982034b4d540cfa7e1",
-  "rot_0"
+  "rot_0",
+  "d4391d4c86eb20b9dd4cc4ac527aea4d",
+  "rot_1"
 ]
